@@ -538,8 +538,17 @@ router.get("/partner-items", async (req, res) => {
         i.id, i.sku, i.name, i.primary_size, i.secondary_size,
         i.min_primary, i.eggs_per_pack, i.selling_unit, i.base_unit,
         i.item_number,
-        ibp.customer_item_number,
-        COALESCE(ibp.barcode_label, i.barcode_label) AS barcode_label
+        COALESCE(
+          (SELECT string_agg(c.customer_product_code, ', ' ORDER BY c.id) FROM item_customer_codes c
+            WHERE c.item_id = i.id AND c.partner_id = ${partnerId} AND c.is_active),
+          ibp.customer_item_number
+        ) AS customer_item_number,
+        COALESCE(
+          (SELECT c.barcode FROM item_customer_codes c
+            WHERE c.item_id = i.id AND c.partner_id = ${partnerId} AND c.is_active AND c.barcode IS NOT NULL
+            ORDER BY c.id LIMIT 1),
+          ibp.barcode_label, i.barcode_label
+        ) AS barcode_label
       FROM order_items oi
       JOIN orders o ON o.id = oi.order_id
       JOIN items i ON i.id = oi.item_id

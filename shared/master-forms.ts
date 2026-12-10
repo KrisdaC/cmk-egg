@@ -219,6 +219,9 @@ export function bomReadinessChecks(i: {
       key: "units",
       label: "หน่วยขาย + การแปลงหน่วยฐาน · Selling unit & base conversion",
       pass: !!i.sellingUnit && (!needsEggsPerPack || (i.eggsPerPack ?? 0) > 0),
+      hint: !i.sellingUnit
+        ? "เลือกหน่วยขาย (Selling unit)"
+        : (needsEggsPerPack && (i.eggsPerPack ?? 0) <= 0 ? "ระบุจำนวนฟองต่อแพ็ค (Base per pack)" : undefined),
     },
     {
       key: "bom",

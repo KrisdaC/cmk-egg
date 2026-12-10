@@ -10,7 +10,7 @@ import {
 } from "@/components/ui/select";
 import { Plus, Search, Edit, Trash2, Loader2, ArrowUpDown, ArrowUp, ArrowDown, RefreshCw, ChevronDown, ChevronRight } from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useFieldArray } from "react-hook-form";
 import { z } from "zod";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -42,7 +42,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Checkbox } from "@/components/ui/checkbox";
 import { cn } from "@/lib/utils";
-import { getItems, getItemById, upsertItem, deleteItem } from "@/lib/api/items";
+import { getItems, getItemById, upsertItem, deleteItem, saveItemCustomerCodes } from "@/lib/api/items";
 
 import { bomReadinessChecks, gradeFromSize, hasValue, sellingUnitOptions, withStoredOption } from "@shared/master-forms";
 interface Item {
@@ -201,6 +201,14 @@ const itemFormSchema = z.object({
   })).default([]),
   // External references
   partner_ids: z.array(z.number()).default([]),
+  customer_codes: z.array(z.object({
+    partnerId: z.number(),
+    customerProductCode: z.string(),
+    barcode: z.string().nullable().optional(),
+    channel: z.enum(["store", "dc"]).nullable().optional(),
+    orderUnit: z.string().nullable().optional(),
+    isActive: z.boolean().optional(),
+  })).default([]),
   item_number: z.string().optional(),
   barcode_label: z.string().optional(),
   description: z.string().optional(),
@@ -273,7 +281,7 @@ export default function Items() {
   const [sortField, setSortField] = useState<SortField | null>(null);
   const [sortDirection, setSortDirection] = useState<SortDirection>(null);
   const [advancedOpen, setAdvancedOpen] = useState(false);
-  const [extRefsOpen, setExtRefsOpen] = useState(false);
+  const [extRefsOpen, setExtRefsOpen] = useState(true);
   const [additionalMatOpen, setAdditionalMatOpen] = useState(false);
 
   const { data: itemsList, isLoading } = useQuery<Item[]>({
@@ -389,6 +397,7 @@ export default function Items() {
       packaging_profile: emptyPkgProfile(),
       additional_materials: [],
       partner_ids: [],
+      customer_codes: [],
       item_number: "",
       barcode_label: "",
       description: "",
@@ -403,6 +412,7 @@ export default function Items() {
 
   useEffect(() => {
     if (!editingItemData) return;
+    codesDirtyRef.current = false;
     form.reset({
       sku: editingItemData.sku ?? "",
       name: editingItemData.name ?? "",
@@ -454,6 +464,20 @@ export default function Items() {
         return [];
       })(),
       partner_ids: (editingItemData.partners ?? []).map((p: any) => p.partnerId),
+      customer_codes: [
+        ...(editingItemData.customerCodes ?? []).map((c: any) => ({
+          partnerId: c.partnerId,
+          customerProductCode: c.customerProductCode ?? "",
+          barcode: c.barcode ?? null,
+          channel: c.channel ?? null,
+          orderUnit: c.orderUnit ?? null,
+          isActive: c.isActive ?? true,
+        })),
+        // a customer linked to the item but without a code keeps a row, so the link stays visible
+        ...(editingItemData.partners ?? [])
+          .filter((p: any) => !(editingItemData.customerCodes ?? []).some((c: any) => c.partnerId === p.partnerId))
+          .map((p: any) => ({ partnerId: p.partnerId, customerProductCode: "", barcode: null, channel: null, orderUnit: null, isActive: true })),
+      ],
       item_number: editingItemData.itemNumber ?? "",
       barcode_label: editingItemData.barcodeLabel ?? "",
       description: editingItemData.description ?? "",
@@ -549,8 +573,17 @@ export default function Items() {
 
   const queryClient = useQueryClient();
 
+  const codesDirtyRef = useRef(false);
   const upsertMutation = useMutation({
-    mutationFn: upsertItem,
+    mutationFn: async (payload: any) => {
+      const { customer_codes, ...itemPayload } = payload;
+      const saved = await upsertItem(itemPayload);
+      // codes are saved only when the user touched them, so an unchanged save writes nothing
+      if (codesDirtyRef.current) {
+        await saveItemCustomerCodes(saved?.id ?? payload.id, customer_codes ?? []);
+      }
+      return saved;
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["items"] });
       if (editingItem?.id) {
@@ -564,6 +597,7 @@ export default function Items() {
         const res = await error.response?.json?.();
         message = res?.message ?? message;
       } catch {}
+      if (!error.response && error.message) message = error.message; // from saving customer codes
       form.setError("sku", { type: "server", message });
     },
   });
@@ -580,9 +614,14 @@ export default function Items() {
     setDialogOpen(false);
     setEditingItem(null);
     setAdvancedOpen(false);
-    setExtRefsOpen(false);
+    setExtRefsOpen(true);
     setAdditionalMatOpen(false);
   };
+
+  const { fields: codeFields, append: appendCode, remove: removeCode } = useFieldArray({
+    control: form.control,
+    name: "customer_codes",
+  });
 
   const { fields: additionalMaterialFields, append: appendAdditionalMat, remove: removeAdditionalMat } = useFieldArray({
     control: form.control,
@@ -593,6 +632,7 @@ export default function Items() {
     upsertMutation.mutate({
       id: editingItem?.id,
       ...values,
+      partner_ids: Array.from(new Set((values.customer_codes ?? []).map((c) => c.partnerId).filter(Boolean))),
       basket_sku: values.basket_sku ?? null,
       eggs_per_basket: values.basket_unit ? values.eggs_per_basket : null,
       egg_content_type: _inputTypeToContentType(values.egg_input_type, values.egg_is_mixed ?? false),
@@ -616,7 +656,7 @@ export default function Items() {
             setEditingItem(null);
             form.reset(newItemDefaults());
             setAdvancedOpen(false);
-            setExtRefsOpen(false);
+            setExtRefsOpen(true);
             setDialogOpen(true);
           }}
         >
@@ -997,7 +1037,7 @@ export default function Items() {
                     <FormField control={form.control} name="selling_unit" render={({ field }) => (
                       <FormItem>
                         <FormLabel>Selling unit <span className="text-red-600 font-bold">*</span></FormLabel>
-                        <Select value={field.value ?? ""} onValueChange={field.onChange}>
+                        <Select value={field.value ?? ""} onValueChange={(v) => { if (v && v !== "__empty__") field.onChange(v); }}>
                           <FormControl>
                             <SelectTrigger><SelectValue placeholder="เลือกหน่วยขาย" /></SelectTrigger>
                           </FormControl>
@@ -1553,30 +1593,57 @@ export default function Items() {
                 </button>
                 {extRefsOpen && (
                   <div className="px-4 pb-4 space-y-3 border-t pt-3">
-                    <FormItem>
-                      <FormLabel>ลูกค้า (Partners)</FormLabel>
-                      <div className="flex flex-wrap gap-1.5 min-h-9 rounded-md border bg-background px-3 py-2 text-sm">
-                        {businessPartners.map((bp) => {
-                          const selected = (form.watch("partner_ids") ?? []).includes(bp.id);
-                          return (
-                            <button
-                              key={bp.id}
-                              type="button"
-                              onClick={() => {
-                                const current = form.getValues("partner_ids") ?? [];
-                                form.setValue("partner_ids", selected ? current.filter((id) => id !== bp.id) : [...current, bp.id]);
-                              }}
-                              className={cn(
-                                "inline-flex items-center px-2 py-0.5 text-xs rounded-full border cursor-pointer",
-                                selected ? "bg-primary/10 text-primary border-primary/30" : "bg-neutral-100 text-neutral-500 border-neutral-200"
-                              )}
-                            >
-                              {bp.code} — {bp.nickname}
-                            </button>
-                          );
-                        })}
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between">
+                        <FormLabel>ลูกค้าและรหัสสินค้า (Customers &amp; codes)</FormLabel>
+                        <Button
+                          type="button" variant="outline" size="sm" className="h-7 text-xs"
+                          onClick={() => {
+                            codesDirtyRef.current = true;
+                            appendCode({ partnerId: businessPartners[0]?.id ?? 0, customerProductCode: "", barcode: null, channel: null, orderUnit: null, isActive: true });
+                          }}
+                        >
+                          <Plus className="w-3 h-3 mr-1" /> เพิ่มรหัส
+                        </Button>
                       </div>
-                    </FormItem>
+                      {codeFields.length === 0 ? (
+                        <p className="text-[11px] text-neutral-500">ยังไม่มีลูกค้า — กด “เพิ่มรหัส” เพื่อเชื่อมสินค้านี้กับลูกค้า และใส่รหัสที่ลูกค้าใช้ (ใช้จับคู่สินค้าจากไฟล์ PO). หนึ่งลูกค้ามีได้หลายรหัส (รหัสเก่า/ใหม่)</p>
+                      ) : (
+                        <div className="space-y-1.5" onChange={() => { codesDirtyRef.current = true; }}>
+                          <div className="grid grid-cols-[1.4fr_1.4fr_1fr_0.9fr_auto_auto] gap-1.5 text-[10px] uppercase text-neutral-500 px-0.5">
+                            <span>ลูกค้า</span><span>รหัสลูกค้า</span><span>บาร์โค้ด</span><span>ช่องทาง</span><span>ใช้งาน</span><span />
+                          </div>
+                          {codeFields.map((f, idx) => (
+                            <div key={f.id} className="grid grid-cols-[1.4fr_1.4fr_1fr_0.9fr_auto_auto] gap-1.5 items-center">
+                              <select
+                                className="h-8 rounded-md border bg-background px-1.5 text-xs"
+                                {...form.register(`customer_codes.${idx}.partnerId`, { valueAsNumber: true })}
+                              >
+                                {withStoredOption(
+                                  businessPartners.map((bp) => ({ value: String(bp.id), label: `${bp.code} — ${bp.nickname}` })),
+                                  String(f.partnerId),
+                                ).map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+                              </select>
+                              <Input className="h-8 text-xs" placeholder="2000004617912" {...form.register(`customer_codes.${idx}.customerProductCode`)} />
+                              <Input className="h-8 text-xs" {...form.register(`customer_codes.${idx}.barcode`, { setValueAs: (v) => (v ? v : null) })} />
+                              <select
+                                className="h-8 rounded-md border bg-background px-1.5 text-xs"
+                                {...form.register(`customer_codes.${idx}.channel`, { setValueAs: (v) => (v ? v : null) })}
+                              >
+                                <option value="">ทุกช่องทาง</option>
+                                <option value="store">หน้าร้าน (store)</option>
+                                <option value="dc">DC</option>
+                              </select>
+                              <input type="checkbox" className="h-4 w-4" {...form.register(`customer_codes.${idx}.isActive`)} />
+                              <Button type="button" variant="ghost" size="icon" className="h-7 w-7" onClick={() => { codesDirtyRef.current = true; removeCode(idx); }}>
+                                <Trash2 className="w-3.5 h-3.5 text-red-500" />
+                              </Button>
+                            </div>
+                          ))}
+                          <p className="text-[11px] text-neutral-500">หน่วยที่ลูกค้าสั่ง = หน่วยขาย (Selling unit) ด้านบน · รหัสเดียวกันใช้กับสินค้า 2 รายการได้ ถ้าช่องทางต่างกัน (เช่น หน้าร้าน/DC ของ BigC)</p>
+                        </div>
+                      )}
+                    </div>
                     <div className="grid grid-cols-2 gap-3">
                       <FormField control={form.control} name="item_number" render={({ field }) => (
                         <FormItem>

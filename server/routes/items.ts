@@ -1,9 +1,12 @@
 import { Router } from "express";
 import { db } from "../db";
-import { items, itemBusinessPartners, businessPartners } from "@shared/schema";
+import { items, itemBusinessPartners, businessPartners, itemCustomerCodes } from "@shared/schema";
 import { eq, desc, and, sql } from "drizzle-orm";
 
 const router = Router();
+
+/** SQL list of values for IN (...) — drizzle does not bind JS arrays as one parameter. */
+const inList = (values: string[]) => sql.join(values.map((v) => sql`${v}`), sql`, `);
 
 router.get("/", async (_req, res) => {
   try {
@@ -46,7 +49,13 @@ router.get("/:id", async (req, res) => {
       return res.status(404).json({ message: "Item not found" });
     }
 
-    res.json(item);
+    const customerCodes = await db
+      .select()
+      .from(itemCustomerCodes)
+      .where(eq(itemCustomerCodes.itemId, id))
+      .orderBy(itemCustomerCodes.partnerId, itemCustomerCodes.customerProductCode);
+
+    res.json({ ...item, customerCodes });
   } catch (err) {
     console.error(err);
     res.status(500).json({ message: "Internal server error" });
@@ -55,98 +64,150 @@ router.get("/:id", async (req, res) => {
 
 /**
  * POST /api/items/lookup-customer-codes
- * Batch lookup: given a partnerId and an array of customer item codes (or barcodes),
- * returns the matching internal item for each code.
- * Searches item_business_partners.customer_item_number and barcode_label.
+ * Body: { partnerId, codes[], channel? }  channel = 'store' | 'dc' (from the PO type)
+ * Matches each code against THIS customer's codes (item_customer_codes) only.
+ * A code that points at two different items is never guessed: it comes back as
+ * null and is listed in "__ambiguous" with the candidates.
+ * Response: { [code]: item | null, __ambiguous?: { [code]: item[] } }
  */
 router.post("/lookup-customer-codes", async (req, res) => {
   try {
-    const { partnerId, codes } = req.body as { partnerId: number; codes: string[] };
+    const { partnerId, codes, channel } = req.body as { partnerId: number; codes: string[]; channel?: string | null };
     if (!partnerId || !Array.isArray(codes) || codes.length === 0) {
       return res.status(400).json({ message: "partnerId and codes[] required" });
     }
+    const wanted = Array.from(new Set(codes.map((c) => String(c).trim()).filter(Boolean)));
+    const ch = channel === "store" || channel === "dc" ? channel : null;
 
-    const rows = await db.execute(sql`
-      SELECT
-        ibp.customer_item_number,
-        ibp.barcode_label    AS ibp_barcode,
-        i.id,
-        i.sku,
-        i.name,
-        i.primary_size,
-        i.secondary_size,
-        i.eggs_per_pack,
-        i.selling_unit,
-        i.barcode_label      AS item_barcode,
-        i.item_number
-      FROM item_business_partners ibp
-      JOIN items i ON i.id = ibp.item_id
-      WHERE ibp.partner_id = ${partnerId}
-        AND ibp.is_active = true
-    `);
+    const rows = (await db.execute(sql`
+      SELECT c.customer_product_code AS code, c.channel,
+             i.id, i.sku, i.name, i.primary_size, i.secondary_size, i.eggs_per_pack, i.selling_unit
+      FROM item_customer_codes c
+      JOIN items i ON i.id = c.item_id
+      WHERE c.partner_id = ${partnerId}
+        AND c.is_active = true
+        AND (c.valid_from IS NULL OR c.valid_from <= CURRENT_DATE)
+        AND (c.valid_to IS NULL OR c.valid_to >= CURRENT_DATE)
+        AND c.customer_product_code IN (${inList(wanted)})
+    `)).rows as any[];
 
-    // Build lookup map: code (normalised) → item
-    const codeMap: Record<string, any> = {};
-    for (const row of rows.rows as any[]) {
-      const keys = [
-        row.customer_item_number,
-        row.ibp_barcode,
-        row.item_barcode,
-        row.item_number,
-        row.sku,
-      ].filter(Boolean).map((k: string) => String(k).trim());
-      for (const k of keys) {
-        codeMap[k] = row;
-      }
+    const byCode = new Map<string, any[]>();
+    for (const r of rows) {
+      const k = String(r.code).trim();
+      byCode.set(k, [...(byCode.get(k) ?? []), r]);
     }
 
-    // Fallback 1: search items.barcode_label / item_number for the specific partner
-    const barcodeRows = await db.execute(sql`
-      SELECT
-        i.id, i.sku, i.name,
-        i.primary_size, i.secondary_size, i.eggs_per_pack, i.selling_unit,
-        i.barcode_label, i.item_number
-      FROM items i
-      WHERE (i.barcode_label IS NOT NULL OR i.item_number IS NOT NULL)
-        AND (i.partner_id = ${partnerId} OR i.partner_id IS NULL)
-        AND i.is_active = 'active'
-    `);
-    for (const row of barcodeRows.rows as any[]) {
-      if (row.barcode_label) codeMap[String(row.barcode_label).trim()] = row;
-      if (row.item_number) codeMap[String(row.item_number).trim()] = row;
-    }
-
-    // Fallback 2: global search by barcode_label or item_number
-    const unmatchedCodes = codes.filter((c) => !codeMap[String(c).trim()]);
-    if (unmatchedCodes.length > 0) {
-      const globalRows = await db.execute(sql`
-        SELECT
-          i.id, i.sku, i.name,
-          i.primary_size, i.secondary_size, i.eggs_per_pack, i.selling_unit,
-          i.barcode_label, i.item_number
+    // Fallback: the item's own barcode / item number / SKU, only items that are this customer's or shared
+    const missing = wanted.filter((c) => !byCode.has(c));
+    const own = new Map<string, any[]>();
+    if (missing.length > 0) {
+      const alt = (await db.execute(sql`
+        SELECT i.id, i.sku, i.name, i.primary_size, i.secondary_size, i.eggs_per_pack, i.selling_unit,
+               i.barcode_label, i.item_number
         FROM items i
-        WHERE (i.barcode_label IS NOT NULL OR i.item_number IS NOT NULL)
-          AND i.is_active = 'active'
-      `);
-      for (const row of globalRows.rows as any[]) {
-        if (row.barcode_label && !codeMap[String(row.barcode_label).trim()])
-          codeMap[String(row.barcode_label).trim()] = row;
-        if (row.item_number && !codeMap[String(row.item_number).trim()])
-          codeMap[String(row.item_number).trim()] = row;
+        WHERE i.is_active = 'active'
+          AND (i.partner_id = ${partnerId} OR i.partner_id IS NULL)
+          AND (i.barcode_label IN (${inList(missing)}) OR i.item_number IN (${inList(missing)}) OR i.sku IN (${inList(missing)}))
+      `)).rows as any[];
+      for (const r of alt) {
+        for (const k of [r.barcode_label, r.item_number, r.sku]) {
+          const key = k ? String(k).trim() : "";
+          if (key && missing.includes(key) && !(own.get(key) ?? []).some((x) => x.id === r.id)) {
+            own.set(key, [...(own.get(key) ?? []), r]);
+          }
+        }
       }
     }
 
-    // Resolve each requested code
     const result: Record<string, any> = {};
-    for (const code of codes) {
-      const normalised = String(code).trim();
-      result[normalised] = codeMap[normalised] ?? null;
+    const ambiguous: Record<string, any[]> = {};
+    for (const code of wanted) {
+      let cands = byCode.get(code) ?? own.get(code) ?? [];
+      if (ch && cands.length > 1) {
+        // prefer the row for this channel, then rows that apply to any channel
+        const exact = cands.filter((c) => c.channel === ch);
+        const any = cands.filter((c) => !c.channel);
+        cands = exact.length ? exact : any.length ? any : cands;
+      }
+      const distinct = Array.from(new Map(cands.map((c) => [c.id, c])).values());
+      if (distinct.length === 1) result[code] = distinct[0];
+      else {
+        result[code] = null;
+        if (distinct.length > 1) {
+          ambiguous[code] = distinct.map((d) => ({ id: d.id, sku: d.sku, name: d.name, channel: d.channel ?? null }));
+        }
+      }
     }
-
+    if (Object.keys(ambiguous).length) result.__ambiguous = ambiguous;
     return res.json(result);
   } catch (err) {
     console.error(err);
     return res.status(500).json({ message: "Lookup failed" });
+  }
+});
+
+/**
+ * PUT /api/items/:id/customer-codes
+ * Replaces the item's customer codes. 409 (naming the item) if a code already belongs
+ * to another item of the same customer and channel.
+ */
+router.put("/:id/customer-codes", async (req, res) => {
+  try {
+    const itemId = Number(req.params.id);
+    if (Number.isNaN(itemId)) return res.status(400).json({ message: "Invalid item id" });
+    const list = Array.isArray(req.body?.codes) ? req.body.codes : null;
+    if (!list) return res.status(400).json({ message: "codes[] required" });
+
+    const clean = list
+      .map((c: any) => ({
+        partnerId: Number(c.partnerId),
+        customerProductCode: String(c.customerProductCode ?? "").trim(),
+        barcode: c.barcode ? String(c.barcode).trim() : null,
+        channel: c.channel === "store" || c.channel === "dc" ? c.channel : null,
+        orderUnit: c.orderUnit ? String(c.orderUnit).trim() : null,
+        isActive: c.isActive !== false,
+      }))
+      .filter((c: any) => c.partnerId && c.customerProductCode);
+
+    const seen = new Set<string>();
+    for (const c of clean) {
+      const k = `${c.partnerId}|${c.customerProductCode}|${c.channel ?? ""}`;
+      if (c.isActive && seen.has(k)) {
+        return res.status(409).json({ message: `รหัส ${c.customerProductCode} ซ้ำในรายการนี้ (ลูกค้าและช่องทางเดียวกัน)` });
+      }
+      seen.add(k);
+    }
+
+    // clash with another item
+    for (const c of clean.filter((x: any) => x.isActive)) {
+      const clash = (await db.execute(sql`
+        SELECT i.sku FROM item_customer_codes k JOIN items i ON i.id = k.item_id
+        WHERE k.partner_id = ${c.partnerId} AND k.customer_product_code = ${c.customerProductCode}
+          AND coalesce(k.channel, '') = ${c.channel ?? ""} AND k.is_active AND k.item_id <> ${itemId}
+        LIMIT 1
+      `)).rows as any[];
+      if (clash.length) {
+        return res.status(409).json({
+          message: `รหัส ${c.customerProductCode} ถูกใช้แล้วโดยสินค้า ${clash[0].sku} (ลูกค้าและช่องทางเดียวกัน)`,
+        });
+      }
+    }
+
+    await db.transaction(async (tx) => {
+      await tx.delete(itemCustomerCodes).where(eq(itemCustomerCodes.itemId, itemId));
+      if (clean.length) await tx.insert(itemCustomerCodes).values(clean.map((c: any) => ({ ...c, itemId })));
+      // a customer with a code for this item is linked to it (the link table drives the partner chips)
+      const partnerIds: number[] = Array.from(new Set<number>(clean.map((c: any) => c.partnerId)));
+      for (const partnerId of partnerIds) {
+        await tx.insert(itemBusinessPartners).values({ itemId, partnerId, isActive: true }).onConflictDoNothing();
+      }
+    });
+
+    const saved = await db.select().from(itemCustomerCodes).where(eq(itemCustomerCodes.itemId, itemId));
+    return res.json(saved);
+  } catch (err) {
+    console.error(err);
+    return res.status(500).json({ message: "Internal server error" });
   }
 });
 

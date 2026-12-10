@@ -56,6 +56,7 @@ const formSchema = insertCustomerAccountSchema.extend({
   nickname: z.string().min(1, "กรุณากรอกชื่อเรียก"),
   code: z.string().min(1, "กรุณากรอกรหัสบัญชี"),
   businessName: z.string().min(1, "กรุณากรอกชื่อธุรกิจ"),
+  branchCode: z.string().trim().min(1, "กรุณากรอกรหัสสาขา"),
 });
 
 const CUST_HEX: [string, string][] = [
@@ -1062,7 +1063,7 @@ export default function Customers() {
                   name="branchCode"
                   render={({ field }) => (
                     <FormItem>
-                      <FormLabel>รหัสสาขา</FormLabel>
+                      <FormLabel>รหัสสาขา *</FormLabel>
                       <FormControl>
                         <Input placeholder="เช่น 00000" {...field} value={field.value ?? ""} data-testid="input-branch-code" />
                       </FormControl>

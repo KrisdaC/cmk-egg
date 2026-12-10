@@ -102,3 +102,15 @@ Rollback does **not** bring items back — restore the backup for that:
 - **Master data load:** `handover/master_data_template.xlsx` is ready; there is no importer script yet, so use whatever import you normally use for items.
 - **Auth:** the server uses its own `.env` (`AUTH_MODE`, `SESSION_SECRET`, DB URL); nothing in this release changes it.
 - **Git hygiene:** these files are committed to the repo and look like database dumps or credentials: `backup_20260624_130933.dump`, `root@165.22.48.49`, `schema.sql`, `cookies.txt`. Consider removing them from the repo (and rotating anything sensitive) before more people get access.
+
+---
+
+## Customer codes release (migration 0042) — order matters
+
+The item form no longer has customer chips; the Customers & codes table replaces them. Move the existing chip data first:
+
+1. `psql -v ON_ERROR_STOP=1 -f deploy/uat_migrate.sql` — migration 0042 copies every chip's code (and barcode) into `item_customer_codes`; the 12 duplicated BigC codes are split into store and dc.
+2. `psql -f deploy/uat_verify_customer_codes.sql` — must show `codes_without_link = 0` and `links = with_code + link_only` (UAT dry run: 60 = 58 + 2; the 2 link-only are M0022 and M0023 of Makro).
+3. Only then: `git pull origin main && npm run build && pm2 restart egg`.
+
+The chip links themselves stay in `item_business_partners`; the form reads them and shows each as a row. Nothing is deleted.

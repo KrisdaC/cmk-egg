@@ -1380,6 +1380,21 @@ export const vehiclesRelations = relations(vehicles, ({ many }) => ({
   deliverySchedules: many(deliverySchedules),
 }));
 
+export const itemCustomerCodes = pgTable("item_customer_codes", {
+  id: serial("id").primaryKey(),
+  itemId: integer("item_id").notNull().references(() => items.id, { onDelete: "cascade" }),
+  partnerId: integer("partner_id").notNull().references(() => businessPartners.id, { onDelete: "cascade" }),
+  customerProductCode: text("customer_product_code").notNull(),
+  barcode: text("barcode"),
+  channel: text("channel"), // 'store' | 'dc' | null
+  orderUnit: text("order_unit"),
+  isActive: boolean("is_active").notNull().default(true),
+  validFrom: date("valid_from"),
+  validTo: date("valid_to"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
 export const itemBusinessPartnersRelations = relations(
   itemBusinessPartners,
   ({ one }) => ({

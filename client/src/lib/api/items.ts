@@ -45,3 +45,27 @@ export async function deleteItem(id: number) {
   }
   return true;
 }
+
+export type CustomerCodeRow = {
+  partnerId: number;
+  customerProductCode: string;
+  barcode?: string | null;
+  channel?: "store" | "dc" | null;
+  orderUnit?: string | null;
+  isActive?: boolean;
+};
+
+/** Replaces the item's customer codes. Throws an Error whose message is the server's (409: code already used). */
+export async function saveItemCustomerCodes(itemId: number, codes: CustomerCodeRow[]) {
+  const res = await fetch(`/api/items/${itemId}/customer-codes`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ codes }),
+  });
+  if (!res.ok) {
+    let payload: any = null;
+    try { payload = await res.json(); } catch {}
+    throw new Error(payload?.message || "บันทึกรหัสลูกค้าไม่สำเร็จ");
+  }
+  return res.json();
+}
