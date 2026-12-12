@@ -822,20 +822,22 @@ function ExpandedCard({ order, onCollapse, onDelete, onRefresh }: {
 function UploadResultModal({ result, onClose, onCommit }: {
   result: NonNullable<ReturnType<typeof useState<any>>[0]>;
   onClose: () => void;
-  onCommit: (siteId: number, siteName: string, deliveryDate: string, poSiteIds?: Record<string, number | null>) => Promise<void>;
+  onCommit: (siteId: number, siteName: string, deliveryDate: string, poSiteIds?: Record<string, number | null>, poDates?: Record<string, string>) => Promise<void>;
 }) {
-  const [delivDate, setDelivDate] = useState(result.deliveryDate ?? "");
-  const [selectedSiteId, setSelectedSiteId] = useState<number | null>(result.selectedSiteId);
   const [committing, setCommitting] = useState(false);
   const [commitError, setCommitError] = useState("");
 
-  // Per-PO site overrides for ThaiFood (keyed by poNumber)
-  const isThaiFood = result.format === "thaifood";
+  // One site and one delivery date per PO (keyed by poNumber), starting from what the file says
   const [poSiteIds, setPoSiteIds] = useState<Record<string, number | null>>(() => {
     const init: Record<string, number | null> = {};
     for (const po of result.reviewBase.pos) {
       init[po.poNumber] = po.deliverySiteId ?? null;
     }
+    return init;
+  });
+  const [poDates, setPoDates] = useState<Record<string, string>>(() => {
+    const init: Record<string, string> = {};
+    for (const po of result.reviewBase.pos) init[po.poNumber] = po.deliveryDate ?? "";
     return init;
   });
 
@@ -846,21 +848,35 @@ function UploadResultModal({ result, onClose, onCommit }: {
   const convertFailed = matched.filter((l: any) => l.convertError);
   const sizeWarned = matched.filter((l: any) => l.sizeWarning);
 
-  const selectedSite = result.sites.find((s: DeliverySite) => s.id === selectedSiteId);
+  // Can commit when every PO has a site and a delivery date (detected from the file or picked here)
+  const allPosSiteAssigned = result.reviewBase.pos.every(
+    (po: any) => (poSiteIds[po.poNumber] ?? null) !== null && !!poDates[po.poNumber],
+  );
 
-  // For ThaiFood: can commit if every PO has a siteId (detected or manually picked)
-  const allPosSiteAssigned = isThaiFood
-    ? result.reviewBase.pos.every((po: any) => (poSiteIds[po.poNumber] ?? null) !== null)
-    : (selectedSiteId !== null);
+  // Per delivery date: how many POs, lines and eggs (so the planner sees the load of each day)
+  const byDate = useMemo(() => {
+    const m: Record<string, { pos: number; lines: number; eggs: number }> = {};
+    for (const po of result.reviewBase.pos) {
+      const d = poDates[po.poNumber] || "—";
+      const g = (m[d] ??= { pos: 0, lines: 0, eggs: 0 });
+      g.pos += 1;
+      for (const l of po.lines) {
+        if (!l.mapped || l.convertError) continue;
+        g.lines += 1;
+        g.eggs += Number(l.packQty ?? l.poQty) * (Number(l.eggsPerPack) || 0);
+      }
+    }
+    return Object.entries(m).sort(([a], [b]) => a.localeCompare(b));
+  }, [result, poDates]);
 
   const handleCommit = async () => {
     if (!allPosSiteAssigned) return;
     setCommitError("");
     setCommitting(true);
     try {
-      const fallbackSiteId = selectedSiteId ?? result.sites[0]?.id ?? 0;
-      const fallbackSite = result.sites.find((s: DeliverySite) => s.id === fallbackSiteId);
-      await onCommit(fallbackSiteId, fallbackSite?.displayName ?? "", delivDate, isThaiFood ? poSiteIds : undefined);
+      const firstSiteId = poSiteIds[result.reviewBase.pos[0]?.poNumber] ?? result.sites[0]?.id ?? 0;
+      const firstSite = result.sites.find((s: DeliverySite) => s.id === firstSiteId);
+      await onCommit(firstSiteId, firstSite?.displayName ?? "", "", poSiteIds, poDates);
     } catch (err: any) {
       setCommitError(err.message ?? "Failed to create ticket");
     } finally {
@@ -887,58 +903,39 @@ function UploadResultModal({ result, onClose, onCommit }: {
         {/* Scrollable body */}
         <div className="overflow-y-auto flex-1 px-6 py-5 space-y-4">
 
-          {/* PO info row — mirrors handover 4-column header */}
-          <div className="grid grid-cols-4 gap-4">
-            {[
-              { label: "PO #", value: result.poNumber || "(none)", mono: true },
-              { label: "Order date", value: result.orderDate ? fmtDateLong(result.orderDate) : "—" },
-              { label: "Delivery date", value: result.deliveryDate ? fmtDateLong(result.deliveryDate) : "—" },
-              { label: "Branch suffix", value: result.branchCode || "(none)" },
-            ].map(({ label, value, mono }) => (
-              <div key={label}>
-                <div className="text-[11px] font-semibold uppercase tracking-[0.4px] text-[#888] mb-1">{label}</div>
-                <div className={`text-[14px] font-medium text-[#1a1a1a] ${mono ? "font-mono" : ""}`}>{value}</div>
-              </div>
-            ))}
-          </div>
-
-          {/* Ship-to */}
-          {result.shipTo && (
-            <div className="border border-[#e5e7eb] rounded-lg px-4 py-2.5 text-[13px]">
-              <b>Ship-to:</b> {result.shipTo}
+          {/* One row per PO: its own site and delivery date */}
+          <div className="border border-[#e5e7eb] rounded-lg overflow-hidden text-[13px]">
+            <div className="bg-[#f6f7f9] px-4 py-2 font-semibold text-[#555] text-[12px] uppercase tracking-wide">
+              {result.reviewBase.pos.length} PO · สาขาและวันที่ส่งของแต่ละ PO
             </div>
-          )}
-
-          {/* Site match — ThaiFood shows per-PO table; others show single picker */}
-          {isThaiFood ? (
-            <div className="border border-[#e5e7eb] rounded-lg overflow-hidden text-[13px]">
-              <div className="bg-[#f6f7f9] px-4 py-2 font-semibold text-[#555] text-[12px] uppercase tracking-wide">
-                สาขา / Plant — {result.reviewBase.pos.length} POs
-              </div>
+            <div className="overflow-x-auto">
               <table className="w-full text-[12px]">
                 <thead>
                   <tr className="border-b border-[#ecedf0] bg-[#fafbfc]">
                     <th className="text-left px-3 py-1.5 font-medium text-[#888]">PO #</th>
-                    <th className="text-left px-3 py-1.5 font-medium text-[#888]">Plant</th>
+                    <th className="text-left px-3 py-1.5 font-medium text-[#888]">รหัสสาขาในไฟล์</th>
                     <th className="text-left px-3 py-1.5 font-medium text-[#888]">สาขา</th>
+                    <th className="text-left px-3 py-1.5 font-medium text-[#888]">วันที่สั่ง</th>
+                    <th className="text-left px-3 py-1.5 font-medium text-[#888]">วันที่ส่ง</th>
                     <th className="text-right px-3 py-1.5 font-medium text-[#888]">Lines</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#f0f0f0]">
                   {result.reviewBase.pos.map((po: any) => {
-                    const detectedSite = result.sites.find((s: DeliverySite) => s.id === poSiteIds[po.poNumber]);
+                    const site = result.sites.find((s: DeliverySite) => s.id === poSiteIds[po.poNumber]);
+                    const fileSite = result.sites.find((s: DeliverySite) => s.id === po.deliverySiteId);
                     return (
                       <tr key={po.poNumber}>
-                        <td className="px-3 py-1.5 font-mono text-[11px] text-[#555]">{po.poNumber}</td>
-                        <td className="px-3 py-1.5 text-[#888]">{po.branchCode ?? "—"}</td>
+                        <td className="px-3 py-1.5 font-mono text-[11px] text-[#555] whitespace-nowrap">{po.poNumber}</td>
+                        <td className="px-3 py-1.5 text-[#888] font-mono text-[11px]">{po.branchCode || po.shipToCode || "—"}</td>
                         <td className="px-3 py-1.5">
-                          {detectedSite ? (
-                            <span className="text-green-700 font-medium">{detectedSite.displayName}</span>
+                          {fileSite && site?.id === fileSite.id ? (
+                            <span className="text-green-700 font-medium">{site.displayName}</span>
                           ) : (
                             <select
                               value={poSiteIds[po.poNumber] ?? ""}
                               onChange={e => setPoSiteIds(prev => ({ ...prev, [po.poNumber]: Number(e.target.value) || null }))}
-                              className="border border-amber-300 bg-amber-50 rounded px-2 py-0.5 text-[11px] text-amber-800 focus:outline-none focus:border-[#1E40AF]"
+                              className={`rounded px-2 py-0.5 text-[11px] focus:outline-none focus:border-[#1E40AF] border ${site ? "border-[#d6d8dc] bg-white text-[#333]" : "border-amber-300 bg-amber-50 text-amber-800"}`}
                             >
                               <option value="">— เลือกสาขา —</option>
                               {result.sites.map((s: DeliverySite) => (
@@ -947,7 +944,16 @@ function UploadResultModal({ result, onClose, onCommit }: {
                             </select>
                           )}
                         </td>
-                        <td className="px-3 py-1.5 text-right text-[#888]">
+                        <td className="px-3 py-1.5 text-[#888] whitespace-nowrap">{po.orderDate ? fmtDateLong(po.orderDate) : "—"}</td>
+                        <td className="px-3 py-1.5">
+                          <input
+                            type="date"
+                            value={poDates[po.poNumber] ?? ""}
+                            onChange={e => setPoDates(prev => ({ ...prev, [po.poNumber]: e.target.value }))}
+                            className={`border rounded px-1.5 py-0.5 text-[11px] focus:outline-none focus:border-[#1E40AF] ${poDates[po.poNumber] ? "border-[#d6d8dc]" : "border-amber-300 bg-amber-50"}`}
+                          />
+                        </td>
+                        <td className="px-3 py-1.5 text-right text-[#888] whitespace-nowrap">
                           {po.lines.filter((l: any) => l.mapped).length}/{po.lines.length}
                         </td>
                       </tr>
@@ -956,35 +962,16 @@ function UploadResultModal({ result, onClose, onCommit }: {
                 </tbody>
               </table>
             </div>
-          ) : selectedSite ? (
-            <div className="border border-[#e5e7eb] rounded-lg px-4 py-2.5 text-[13px]">
-              <b>Site match:</b> [{selectedSite.id}] {selectedSite.displayName}
-            </div>
-          ) : (
-            <div className="border border-amber-300 bg-amber-50 rounded-lg px-4 py-2.5 text-[13px] text-amber-800">
-              <b>Site match:</b> none — branch and ship-to did not match any site. Pick manually:
-              <select
-                value={selectedSiteId ?? ""}
-                onChange={e => setSelectedSiteId(Number(e.target.value) || null)}
-                className="ml-3 border border-[#d6d8dc] rounded px-2 py-1 text-[12px] text-[#333] focus:outline-none focus:border-[#1E40AF]"
-              >
-                <option value="">— เลือกสาขา —</option>
-                {result.sites.map((s: DeliverySite) => (
-                  <option key={s.id} value={s.id}>[{s.id}] {s.displayName}</option>
+            {byDate.length > 0 && (
+              <div className="border-t border-[#ecedf0] bg-[#fafbfc] px-4 py-2 text-[12px] text-[#555] space-y-0.5">
+                {byDate.map(([d, g]) => (
+                  <div key={d} className="flex justify-between gap-4">
+                    <span className="font-medium">{d === "—" ? "ยังไม่ระบุวันที่" : fmtDateLong(d)}</span>
+                    <span className="tabular-nums">{g.pos} PO · {g.lines} lines · {fmtNum(g.eggs)} ฟอง</span>
+                  </div>
                 ))}
-              </select>
-            </div>
-          )}
-
-          {/* Delivery date picker */}
-          <div className="border border-[#e5e7eb] rounded-lg px-4 py-2.5 text-[13px] flex items-center gap-3">
-            <b>Delivery date for this ticket:</b>
-            <input
-              type="date"
-              value={delivDate}
-              onChange={e => setDelivDate(e.target.value)}
-              className="border border-[#d6d8dc] rounded px-2 py-1 text-[12px] focus:outline-none focus:border-[#1E40AF]"
-            />
+              </div>
+            )}
           </div>
 
           {/* Lines summary */}
@@ -1302,15 +1289,15 @@ export default function OrdersGrid() {
       const sitesRes = await fetch(`/api/pricing/delivery-sites?partnerId=${partner.id}`);
       const sites: DeliverySite[] = sitesRes.ok ? await sitesRes.json() : [];
 
-      // For ThaiFood: detect site per-PO from its Plant code, then embed into pos entries
-      if (format === "thaifood") {
-        const perPoSites = parsedPOs.map(po => detectSiteFromPO(format, [po], sites));
-        reviewBase.pos = reviewBase.pos.map((po, i) => ({
-          ...po,
-          deliverySiteId: perPoSites[i]?.id ?? null,
-          branchCode: parsedPOs[i]._branchCode ?? "",
-        }));
-      }
+      // Every PO gets its own site: detected from its own branch / plant / ship-to code
+      // (a file can hold POs for several stores; one site per file sent them all to the same place)
+      const perPoSites = parsedPOs.map(po => detectSiteFromPO(format, [po], sites) ?? (sites.length === 1 ? sites[0] : null));
+      reviewBase.pos = reviewBase.pos.map((po, i) => ({
+        ...po,
+        deliverySiteId: perPoSites[i]?.id ?? null,
+        branchCode: parsedPOs[i]._branchCode ?? "",
+        shipToCode: parsedPOs[i]._shipToCode ?? "",
+      }));
 
       // Auto-detect site from PO file content (branch code from PO#, ship-to address, EAN)
       const autoSite = detectSiteFromPO(format, parsedPOs, sites);
@@ -1372,7 +1359,7 @@ export default function OrdersGrid() {
     );
   }, [sitePicker]);
 
-  const handleUploadCommit = useCallback(async (siteId: number, _siteName: string, deliveryDate: string, poSiteIds?: Record<string, number | null>) => {
+  const handleUploadCommit = useCallback(async (siteId: number, _siteName: string, deliveryDate: string, poSiteIds?: Record<string, number | null>, poDates?: Record<string, string>) => {
     if (!uploadResult) return;
     for (const po of uploadResult.reviewBase.pos as UploadReviewData["pos"]) {
       const mappedLines = po.lines
@@ -1396,7 +1383,7 @@ export default function OrdersGrid() {
           partnerId: uploadResult.reviewBase.partnerId,
           deliverySiteId: thisSiteId,
           orderDate: po.orderDate,
-          deliveryDate: deliveryDate || po.deliveryDate,
+          deliveryDate: poDates?.[po.poNumber] || deliveryDate || po.deliveryDate,
           status: "pending",
           source: "upload",
           poNumber: po.poNumber,

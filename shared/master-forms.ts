@@ -90,6 +90,7 @@ export function partnerRecordToForm(a: Record<string, any>) {
     country: a.country ?? "Thailand",
     paymentTerms: a.paymentTerms ?? "",
     customerTier: a.customerTier ?? "",
+    ordersByFile: a.ordersByFile ?? false,
     isActive: a.isActive ?? true,
   };
 }

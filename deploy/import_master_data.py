@@ -5,7 +5,8 @@
   python3 -I deploy/import_master_data.py FILE.xlsx --apply    # validate, then write in ONE transaction
 
 Connection: standard PG* environment variables (PGHOST, PGPORT, PGUSER, PGPASSWORD, PGDATABASE).
-Sheets (row 1 = headers, row 2 = hint row, data from row 3):
+Sheets (row 1 = headers, row 2 = hint row, data from row 3). 4_ItemPartnerLinks has one row per
+item + customer + code (optional column "channel": store / dc) and fills item_customer_codes (migration 0042).
   1_Partners, 2_DeliverySites, 3_Items, 4_ItemPartnerLinks, 5_Drivers, 6_Vehicles
 Safe to re-run: rows are matched on their natural key (partner code, site_code, item sku,
 item+partner, driver code, vehicle plate) and updated instead of duplicated.
@@ -284,7 +285,10 @@ def main():
     # ── 4 item–partner links ──
     S = "4_ItemPartnerLinks"
     _, rows = read_sheet(wb, S)
-    links, seen = [], set()
+    # One row per (item, customer, code): an item may have several codes for one customer (old and new),
+    # and one code may sit on two items if their channel differs (BigC store vs DC). The first row of an
+    # item+customer pair also fills the old link table; every row fills item_customer_codes.
+    links, seen, seen_code = [], set(), {}
     for i, r in rows:
         try:
             sku, pc = to_text(r.get("sku")), to_text(r.get("partner_code"))
@@ -295,12 +299,23 @@ def main():
                 err(S, i, f"sku {sku!r} not found in 3_Items")
             if pc not in partner_codes:
                 err(S, i, f"partner_code {pc!r} not found in 1_Partners")
-            if (sku, pc) in seen:
-                err(S, i, f"duplicate link {sku} / {pc}")
-            seen.add((sku, pc))
+            code = to_text(r.get("customer_item_number"))
+            channel = (to_text(r.get("channel")) or "").lower() or None
+            if channel not in (None, "store", "dc"):
+                err(S, i, f"channel {channel!r} must be store, dc or blank")
+            if (sku, pc, code, channel) in seen:
+                err(S, i, f"duplicate link {sku} / {pc} / {code}")
+            seen.add((sku, pc, code, channel))
+            if code:
+                owner = seen_code.get((pc, code, channel or ""))
+                if owner and owner != sku:
+                    err(S, i, f"code {code} of {pc} (channel {channel or 'any'}) is already used by {owner}; "
+                              f"give the two items different channels (store / dc)")
+                seen_code[(pc, code, channel or "")] = sku
             links.append(
-                dict(sku=sku, partner_code=pc, customer_item_number=to_text(r.get("customer_item_number")),
-                     barcode_label=to_text(r.get("barcode_label")), is_active=to_bool(r.get("is_active"), True))
+                dict(sku=sku, partner_code=pc, customer_item_number=code, channel=channel,
+                     barcode_label=to_text(r.get("barcode_label")), is_active=to_bool(r.get("is_active"), True),
+                     first_of_pair=not any(l["sku"] == sku and l["partner_code"] == pc for l in links))
             )
         except (ValueError, InvalidOperation) as e:
             err(S, i, str(e))
@@ -406,13 +421,26 @@ def main():
         iid[x["sku"]] = upsert_by("items", "sku", x, icols)
 
     for l in links:
-        cur.execute(
-            """INSERT INTO item_business_partners (item_id, partner_id, customer_item_number, barcode_label, is_active)
-               VALUES (%s,%s,%s,%s,%s)
-               ON CONFLICT (item_id, partner_id) DO UPDATE SET customer_item_number = EXCLUDED.customer_item_number,
-                 barcode_label = EXCLUDED.barcode_label, is_active = EXCLUDED.is_active""",
-            (iid[l["sku"]], pid[l["partner_code"]], l["customer_item_number"], l["barcode_label"], l["is_active"]),
-        )
+        if l["first_of_pair"]:
+            cur.execute(
+                """INSERT INTO item_business_partners (item_id, partner_id, customer_item_number, barcode_label, is_active)
+                   VALUES (%s,%s,%s,%s,%s)
+                   ON CONFLICT (item_id, partner_id) DO UPDATE SET customer_item_number = EXCLUDED.customer_item_number,
+                     barcode_label = EXCLUDED.barcode_label, is_active = EXCLUDED.is_active""",
+                (iid[l["sku"]], pid[l["partner_code"]], l["customer_item_number"], l["barcode_label"], l["is_active"]),
+            )
+            # the sheet is the truth for this item+customer: replace its codes
+            cur.execute("DELETE FROM item_customer_codes WHERE item_id = %s AND partner_id = %s",
+                        (iid[l["sku"]], pid[l["partner_code"]]))
+    # a code may move between items in the same file: clear all pairs first (above), then insert
+    for l in links:
+        if l["customer_item_number"]:
+            cur.execute(
+                """INSERT INTO item_customer_codes (item_id, partner_id, customer_product_code, barcode, channel, is_active)
+                   VALUES (%s,%s,%s,%s,%s,%s)""",
+                (iid[l["sku"]], pid[l["partner_code"]], l["customer_item_number"], l["barcode_label"],
+                 l["channel"], l["is_active"]),
+            )
 
     dcols = ["code", "name", "license_number", "phone", "email", "is_active"]
     for d in drivers:
@@ -426,7 +454,7 @@ def main():
         upsert_by("vehicles", "plate_number", v, vcols)
 
     conn.commit()
-    for t in ("business_partners", "delivery_sites", "items", "item_business_partners", "drivers", "vehicles"):
+    for t in ("business_partners", "delivery_sites", "items", "item_business_partners", "item_customer_codes", "drivers", "vehicles"):
         cur.execute(f"SELECT count(*) FROM {t}")
         print(f"{t}: {cur.fetchone()[0]}")
     print("Committed.")

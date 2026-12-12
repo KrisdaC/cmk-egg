@@ -52,6 +52,13 @@ type AccountWithRelations = CustomerAccount & {
 type SortField = 'nickname' | 'accountCode' | 'businessName' | 'paymentTerms' | 'sites' | 'isActive';
 type SortDirection = 'asc' | 'desc' | null;
 
+// "409: {"message":"..."}" -> the server's message
+function apiErrorMessage(err: Error): string {
+  const body = err.message.replace(/^\d+:\s*/, "");
+  try { const j = JSON.parse(body); if (j?.message) return String(j.message); } catch { /* not JSON */ }
+  return err.message;
+}
+
 const formSchema = insertCustomerAccountSchema.extend({
   nickname: z.string().min(1, "กรุณากรอกชื่อเรียก"),
   code: z.string().min(1, "กรุณากรอกรหัสบัญชี"),
@@ -243,6 +250,10 @@ export default function Customers() {
     },
   });
 
+  // the site form marks the branch code as required when its customer sends POs as files
+  const sitePartnerId = siteForm.watch("partnerId");
+  const siteCustomerOrdersByFile = !!accounts?.find((a) => a.id === sitePartnerId)?.ordersByFile;
+
   const createSiteMutation = useMutation({
     mutationFn: (data: SiteFormValues) => apiRequest('POST', '/api/delivery-sites', data),
     onSuccess: () => {
@@ -251,7 +262,7 @@ export default function Customers() {
       closeSiteDialog();
     },
     onError: (err: Error) => {
-      toast({ title: "เกิดข้อผิดพลาด", description: err.message, variant: "destructive" });
+      toast({ title: "เกิดข้อผิดพลาด", description: apiErrorMessage(err), variant: "destructive" });
     }
   });
 
@@ -264,7 +275,7 @@ export default function Customers() {
       closeSiteDialog();
     },
     onError: (err: Error) => {
-      toast({ title: "เกิดข้อผิดพลาด", description: err.message, variant: "destructive" });
+      toast({ title: "เกิดข้อผิดพลาด", description: apiErrorMessage(err), variant: "destructive" });
     }
   });
 
@@ -853,6 +864,15 @@ export default function Customers() {
                         <div />
                         <div className="text-[10px] font-mono text-muted-foreground pt-1 pl-2 border-l-2 border-primary/20">
                           {site.siteCode}
+                          {site.partnerBranchCode ? (
+                            <div className="mt-0.5 inline-block rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-semibold text-primary" title="รหัสสาขา (ใช้จับคู่ PO)" data-testid={`text-branch-code-${site.id}`}>
+                              สาขา {site.partnerBranchCode}
+                            </div>
+                          ) : account.ordersByFile && site.isActive ? (
+                            <div className="mt-0.5 inline-block rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800" title="ลูกค้านี้ส่ง PO เป็นไฟล์ — ต้องมีรหัสสาขา">
+                              ⚠ ไม่มีรหัสสาขา
+                            </div>
+                          ) : null}
                         </div>
                         <div className="flex items-start gap-2 pt-0.5">
                           <MapPin className="w-3.5 h-3.5 text-muted-foreground flex-shrink-0 mt-0.5" />
@@ -1219,6 +1239,29 @@ export default function Customers() {
 
               <FormField
                 control={form.control}
+                name="ordersByFile"
+                render={({ field }) => (
+                  <FormItem>
+                    <div className="flex items-center gap-2">
+                      <FormControl>
+                        <input
+                          type="checkbox"
+                          checked={field.value ?? false}
+                          onChange={field.onChange}
+                          className="h-4 w-4"
+                          data-testid="checkbox-orders-by-file"
+                        />
+                      </FormControl>
+                      <FormLabel className="!mt-0">ส่ง PO เป็นไฟล์ (Orders by file)</FormLabel>
+                    </div>
+                    <p className="text-[11px] text-muted-foreground">ทุกสถานที่จัดส่งที่ใช้งานอยู่ต้องมีรหัสสาขา (ใช้จับคู่ PO กับสถานที่) และรหัสห้ามซ้ำกัน</p>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+
+              <FormField
+                control={form.control}
                 name="isActive"
                 render={({ field }) => (
                   <FormItem className="flex items-center gap-2">
@@ -1323,7 +1366,7 @@ export default function Customers() {
                   name="partnerBranchCode"
                   render={({ field }) => (
                     <FormItem>
-                      <FormLabel>รหัสสาขาพาร์ทเนอร์</FormLabel>
+                      <FormLabel>รหัสสาขาพาร์ทเนอร์{siteCustomerOrdersByFile && <span className="text-red-600 font-bold"> *</span>}</FormLabel>
                       <FormControl>
                         <Input placeholder="เช่น M022" {...field} value={field.value ?? ""} data-testid="input-site-partner-branch-code" />
                       </FormControl>

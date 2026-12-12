@@ -32,6 +32,7 @@ export interface UploadReviewPO {
   lines: UploadReviewLine[];
   deliverySiteId?: number | null;
   branchCode?: string;
+  shipToCode?: string;
 }
 
 export interface UploadReviewData {

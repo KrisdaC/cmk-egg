@@ -91,12 +91,10 @@ export function detectSiteFromPO(format: POFormat, pos: ParsedPO[], sites: Deliv
   }
 
   if (format === "bigc") {
+    // exact text match of Ship To EAN against the branch code (or site code)
     const code = norm(po._shipToCode ?? "");
     if (code) {
-      const match = sites.find(s => {
-        const candidates = [s.siteCode, s.partnerBranchCode, String(s.id)].map(x => norm(x ?? ""));
-        return candidates.includes(code);
-      });
+      const match = sites.find(s => [s.partnerBranchCode, s.siteCode].map(x => norm(x ?? "")).includes(code));
       if (match) return match;
     }
   }
@@ -318,7 +316,8 @@ function parseBigC(rows: any[][]): ParsedPO[] {
   const cOrderNo    = header.findIndex(h => /order.?no|order.?number/i.test(h));
   const cOrderDate  = header.findIndex(h => /order.?date/i.test(h));
   const cDelivDate  = header.findIndex(h => /delivery.?date|deliv.?date/i.test(h));
-  const cShipToEan  = header.findIndex(h => /ship.?to.?ean|ean.?number/i.test(h));
+  // "Ship To EAN Number" only: /ean.?number/ also matches "Supplier EAN Number", which comes first in the file
+  const cShipToEan  = header.findIndex(h => /^ship.?to.?ean/i.test(h));
   const cItemCode   = header.findIndex(h => /internal.?product.?code|item.?code/i.test(h));
   const cEan        = header.findIndex(h => /^ean.?product/i.test(h));
   const cOrderQty   = header.findIndex(h => /order.?qty|order.?quantity/i.test(h));

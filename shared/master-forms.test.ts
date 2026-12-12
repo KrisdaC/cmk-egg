@@ -12,7 +12,7 @@ const bigC = {
   businessType: "Corporation", customerType: "Modern Trade", branchCode: "00000", branchName: "สำนักงานใหญ่",
   taxId: "0107536000633", addressLine1: "88/9", addressLine2: null, district: "แขวงพระโขนง", subDistrict: "เขตคลองเตย",
   province: "กรุงเทพมหานคร", postalCode: "10110", country: "Thailand",
-  paymentTerms: "Credit", creditDays: null, customerTier: null, isActive: true,
+  paymentTerms: "Credit", creditDays: null, customerTier: null, ordersByFile: true, isActive: true,
 };
 const noTerms = { ...bigC, id: 9, code: "C099", paymentTerms: null, creditDays: null, businessType: null, customerType: null };
 const credit15 = { ...bigC, id: 10, code: "C100", paymentTerms: "Credit 15 Days", creditDays: 15 };

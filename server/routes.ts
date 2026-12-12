@@ -1,6 +1,7 @@
 import type { Express } from "express";
 import { createServer, type Server } from "http";
 import { storage } from "./storage";
+import { checkSiteBranchCode, SiteRuleError } from "./siteRules";
 import { api } from "@shared/routes";
 import { z } from "zod";
 import { authRouter } from "./auth/routes";
@@ -184,9 +185,13 @@ export async function registerRoutes(
   app.post(api.deliverySites.create.path, async (req, res) => {
     try {
       const input = api.deliverySites.create.input.parse(req.body);
+      await checkSiteBranchCode({ partnerId: input.partnerId, partnerBranchCode: input.partnerBranchCode, isActive: input.isActive });
       const result = await storage.createDeliverySite(input);
       res.status(201).json(result);
     } catch (err) {
+      if (err instanceof SiteRuleError) {
+        return res.status(err.status).json({ message: err.message, field: err.field });
+      }
       if (err instanceof z.ZodError) {
         return res.status(400).json({
           message: err.errors[0].message,
@@ -203,10 +208,21 @@ export async function registerRoutes(
     res.json(data);
   });
   app.patch(api.deliverySites.update.path, async (req, res) => {
-    const data = await storage.updateDeliverySite(
-      Number(req.params.id),
-      req.body,
-    );
+    const id = Number(req.params.id);
+    const existing = await storage.getDeliverySite(id);
+    if (!existing)
+      return res.status(404).json({ message: "Delivery site not found" });
+    try {
+      // validate the record as it will be saved: stored values plus the changes
+      const merged = { ...existing, ...req.body };
+      await checkSiteBranchCode({ id, partnerId: merged.partnerId, partnerBranchCode: merged.partnerBranchCode, isActive: merged.isActive });
+    } catch (err) {
+      if (err instanceof SiteRuleError) {
+        return res.status(err.status).json({ message: err.message, field: err.field });
+      }
+      throw err;
+    }
+    const data = await storage.updateDeliverySite(id, req.body);
     if (!data)
       return res.status(404).json({ message: "Delivery site not found" });
     res.json(data);

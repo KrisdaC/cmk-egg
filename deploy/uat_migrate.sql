@@ -1,4 +1,4 @@
--- UAT migration: 0002 + 0018 → 0043 (consolidated, safe to re-run).
+-- UAT migration: 0002 + 0018 → 0044 (consolidated, safe to re-run).
 -- Generated from migrations/*.sql. Every statement is IF NOT EXISTS, except 0030
 -- (data backfill) which is guarded so it only runs once. One transaction: all or nothing.
 -- Run:  psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f deploy/uat_migrate.sql
@@ -401,5 +401,29 @@ CREATE UNIQUE INDEX IF NOT EXISTS icc_partner_code_channel_unique
 -- selling_qty / selling_unit hold what the customer ordered (BigC: cartons / ตะกร้า).
 ALTER TABLE order_items ADD COLUMN IF NOT EXISTS selling_qty  integer;
 ALTER TABLE order_items ADD COLUMN IF NOT EXISTS selling_unit text;
+
+-- ===== 0044_branch_code_rules.sql =====
+-- Branch codes (UAT finding D1). The branch code is the key that matches a PO to a delivery site.
+-- 1. customers that send POs as files must have a branch code on every active site
+ALTER TABLE business_partners ADD COLUMN IF NOT EXISTS orders_by_file boolean NOT NULL DEFAULT false;
+UPDATE business_partners SET orders_by_file = true
+WHERE NOT orders_by_file AND nickname ~* '^(makro|big.?c|thai.?food)';
+
+-- 2. one active site per customer and branch code. The index is created only when the data is
+--    clean, so existing duplicates never block a deploy; the API refuses new ones either way.
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM delivery_sites
+    WHERE is_active AND btrim(coalesce(partner_branch_code, '')) <> ''
+    GROUP BY partner_id, lower(btrim(partner_branch_code)) HAVING count(*) > 1
+  ) THEN
+    RAISE NOTICE 'ds_partner_branch_unique NOT created: duplicate branch codes exist (run deploy/uat_verify_branch_codes.sql, fix them, then re-run this migration)';
+  ELSE
+    CREATE UNIQUE INDEX IF NOT EXISTS ds_partner_branch_unique
+      ON delivery_sites (partner_id, lower(btrim(partner_branch_code)))
+      WHERE is_active AND btrim(coalesce(partner_branch_code, '')) <> '';
+  END IF;
+END $$;
 
 COMMIT;

@@ -348,6 +348,7 @@ export const businessPartners = pgTable("business_partners", {
 
   // Partner Type
   partnerType: text("partner_type").notNull().default("customer"), // customer, supplier, both
+  ordersByFile: boolean("orders_by_file").notNull().default(false), // sends POs as files: every active site needs a branch code
 
   // Business Identity (for billing/invoicing)
   businessName: text("business_name"), // Legal name for invoicing (optional for simple partners)
