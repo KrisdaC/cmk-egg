@@ -23,6 +23,9 @@ export interface UploadReviewLine {
   packPerBasket?: number | null;
   convertError?: string | null;   // set when the item cannot be converted: the line is not created
   sizeWarning?: string | null;    // file packing size differs from the item
+  fileUnit?: string | null;       // unit the file gives the quantity in (BigC: carton)
+  packingSize?: number | null;    // packs per carton as the file states
+  heldReason?: string | null;     // why the line is held instead of created
 }
 
 export interface UploadReviewPO {
@@ -33,6 +36,7 @@ export interface UploadReviewPO {
   deliverySiteId?: number | null;
   branchCode?: string;
   shipToCode?: string;
+  channel?: "store" | "dc" | null;
 }
 
 export interface UploadReviewData {

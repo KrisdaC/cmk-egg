@@ -1201,6 +1201,26 @@ export const orderItems = pgTable("order_items", {
   sellingUnit: text("selling_unit"),
 });
 
+// Lines of an uploaded PO that could not become order lines (T1). Never read by planning or totals.
+export const orderHeldLines = pgTable("order_held_lines", {
+  id: serial("id").primaryKey(),
+  orderId: integer("order_id").notNull().references(() => orders.id, { onDelete: "cascade" }),
+  partnerId: integer("partner_id").references(() => businessPartners.id),
+  customerItemCode: text("customer_item_code").notNull(),
+  itemName: text("item_name"),
+  qty: decimal("qty", { precision: 12, scale: 2 }).notNull(),
+  fileUnit: text("file_unit"),
+  packingSize: integer("packing_size"),
+  unitPrice: decimal("unit_price", { precision: 12, scale: 2 }),
+  channel: text("channel"),
+  reason: text("reason"),
+  candidateItemId: integer("candidate_item_id").references(() => items.id),
+  status: text("status").notNull().default("waiting"),
+  mappedItemId: integer("mapped_item_id").references(() => items.id),
+  mappedAt: timestamp("mapped_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
 export const orderStatusHistory = pgTable("order_status_history", {
   id: serial("id").primaryKey(),
   orderId: integer("order_id")

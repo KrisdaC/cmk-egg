@@ -16,11 +16,13 @@ import {
   vehicles,
   drivers,
   preliminaryShipmentPlans,
+  orderHeldLines,
 } from "@shared/schema";
 import { desc, eq, inArray, like, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { todayBkk } from "@shared/date";
+import { mapHeldLines, waitingIdsForCode } from "../heldLines";
 const router = Router();
 
 // Eggs per one selling unit. The selling unit can differ from the pack unit
@@ -55,6 +57,20 @@ const createOrderSchema = z.object({
   totalAmount: z.number().optional(),
   poNumber: z.string().optional(),
   source: z.string().optional(),
+  // lines of the PO that could not become order lines yet (kept, not dropped)
+  heldLines: z.array(
+    z.object({
+      customerItemCode: z.string().min(1),
+      itemName: z.string().optional(),
+      qty: z.number(),
+      fileUnit: z.string().optional(),
+      packingSize: z.number().optional(),
+      unitPrice: z.number().optional(),
+      channel: z.string().optional(),
+      reason: z.string().optional(),
+      candidateItemId: z.number().optional(),
+    }),
+  ).optional(),
   products: z.array(
     z.object({
       itemId: z.number(),
@@ -351,6 +367,97 @@ router.get("/po-exists", async (req, res) => {
 });
 
 /**
+ * GET /api/orders/held-lines?status=waiting
+ * Lines of uploaded POs that are waiting for a customer code to be mapped to an item.
+ */
+router.get("/held-lines", async (req, res) => {
+  try {
+    const status = (req.query.status as string) || "waiting";
+    const rows = await db.execute(sql`
+      SELECT h.id, h.order_id, o.order_number, o.po_number, o.delivery_date, h.partner_id,
+             bp.nickname AS partner_name, ds.display_name AS site_name,
+             h.customer_item_code, h.item_name, h.qty, h.file_unit, h.packing_size, h.unit_price,
+             h.channel, h.reason, h.candidate_item_id, ci.sku AS candidate_sku, h.status, h.created_at
+      FROM order_held_lines h
+      JOIN orders o ON o.id = h.order_id
+      LEFT JOIN business_partners bp ON bp.id = h.partner_id
+      LEFT JOIN delivery_sites ds ON ds.id = o.delivery_site_id
+      LEFT JOIN items ci ON ci.id = h.candidate_item_id
+      WHERE h.status = ${status} AND o.status != 'cancelled'
+      ORDER BY o.delivery_date, o.po_number, h.id
+      LIMIT 1000
+    `);
+    return res.json(rows.rows);
+  } catch (err) {
+    console.error(err);
+    return res.status(500).json({ message: "Failed to fetch held lines" });
+  }
+});
+
+/**
+ * POST /api/orders/held-lines/:id/map   { itemId, saveCode? }
+ * Map a held line to an item: it becomes a real order line. Every other waiting line of the same
+ * customer + code (+ channel) is mapped with it, and the code is saved on the item (default) so the
+ * next upload matches by itself.
+ */
+router.post("/held-lines/:id/map", async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    const itemId = Number(req.body?.itemId);
+    const saveCode = req.body?.saveCode !== false;
+    if (!id || !itemId) return res.status(400).json({ message: "id and itemId required" });
+
+    const h = (await db.execute(sql`SELECT * FROM order_held_lines WHERE id = ${id}`)).rows[0] as any;
+    if (!h) return res.status(404).json({ message: "ไม่พบรายการ" });
+    if (h.status !== "waiting") return res.status(409).json({ message: "รายการนี้ถูกจัดการแล้ว" });
+
+    const sameCode = h.partner_id ? await waitingIdsForCode(h.partner_id, h.customer_item_code, h.channel ?? null) : [id];
+    const ids = Array.from(new Set([id, ...sameCode]));
+    const result = await mapHeldLines(itemId, ids);
+    if (result.mapped === 0) {
+      return res.status(400).json({ message: result.skipped[0]?.reason ?? "จับคู่ไม่สำเร็จ", skipped: result.skipped });
+    }
+
+    let codeSaved: "saved" | "exists" | "other_item" | "skipped" = "skipped";
+    if (saveCode && h.partner_id) {
+      const existing = (await db.execute(sql`
+        SELECT item_id FROM item_customer_codes
+        WHERE partner_id = ${h.partner_id} AND customer_product_code = ${h.customer_item_code}
+          AND coalesce(channel, '') = ${h.channel ?? ""} AND is_active
+        LIMIT 1
+      `)).rows[0] as any;
+      if (!existing) {
+        await db.execute(sql`
+          INSERT INTO item_customer_codes (item_id, partner_id, customer_product_code, channel)
+          VALUES (${itemId}, ${h.partner_id}, ${h.customer_item_code}, ${h.channel ?? null})
+        `);
+        await db.execute(sql`INSERT INTO item_business_partners (item_id, partner_id, is_active) VALUES (${itemId}, ${h.partner_id}, true) ON CONFLICT DO NOTHING`);
+        codeSaved = "saved";
+      } else {
+        codeSaved = existing.item_id === itemId ? "exists" : "other_item";
+      }
+    }
+    return res.json({ ...result, codeSaved });
+  } catch (err: any) {
+    console.error(err);
+    return res.status(500).json({ message: err?.message ?? "Failed to map held line" });
+  }
+});
+
+/** POST /api/orders/held-lines/:id/discard — the line is not wanted (it stays on record). */
+router.post("/held-lines/:id/discard", async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    const r = await db.execute(sql`UPDATE order_held_lines SET status = 'discarded' WHERE id = ${id} AND status = 'waiting' RETURNING id`);
+    if (!r.rows.length) return res.status(404).json({ message: "ไม่พบรายการที่รอจับคู่" });
+    return res.json({ ok: true });
+  } catch (err) {
+    console.error(err);
+    return res.status(500).json({ message: "Failed to discard held line" });
+  }
+});
+
+/**
  * GET /api/orders/list-view
  * Orders table view — includes per-line selling_unit data for pack mix display.
  * Supports ?date=, ?status=, ?partnerId= filters.
@@ -379,6 +486,7 @@ router.get("/list-view", async (req, res) => {
         ds.display_name AS delivery_site_name,
         ds.province,
         o.created_at,
+        (SELECT count(*)::int FROM order_held_lines h WHERE h.order_id = o.id AND h.status = 'waiting') AS held_count,
         COALESCE(SUM(oi.quantity::bigint * COALESCE(i.eggs_per_pack, 1)), 0) AS total_eggs,
         COALESCE(SUM(COALESCE(oi.accepted_qty, oi.quantity)::bigint * COALESCE(i.eggs_per_pack, 1)), 0) AS accepted_eggs,
         json_agg(
@@ -1523,6 +1631,22 @@ router.post("/", async (req, res) => {
 
       const lines = linesPayload(createdOrder);
       if (lines.length > 0) await tx.insert(orderItems).values(lines);
+
+      for (const h of parsed.heldLines ?? []) {
+        await tx.insert(orderHeldLines).values({
+          orderId: createdOrder.id,
+          partnerId: parsed.partnerId,
+          customerItemCode: h.customerItemCode.trim(),
+          itemName: h.itemName ?? null,
+          qty: String(h.qty),
+          fileUnit: h.fileUnit ?? null,
+          packingSize: h.packingSize ?? null,
+          unitPrice: h.unitPrice != null ? String(h.unitPrice) : null,
+          channel: h.channel ?? null,
+          reason: h.reason ?? null,
+          candidateItemId: h.candidateItemId ?? null,
+        });
+      }
     });
 
     return res.status(201).json(createdOrder);

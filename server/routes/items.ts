@@ -2,6 +2,7 @@ import { Router } from "express";
 import { db } from "../db";
 import { items, itemBusinessPartners, businessPartners, itemCustomerCodes } from "@shared/schema";
 import { eq, desc, and, sql } from "drizzle-orm";
+import { autoMapForCodes } from "../heldLines";
 
 const router = Router();
 
@@ -206,6 +207,9 @@ router.put("/:id/customer-codes", async (req, res) => {
     });
 
     const saved = await db.select().from(itemCustomerCodes).where(eq(itemCustomerCodes.itemId, itemId));
+    // uploaded PO lines that were waiting for one of these codes become order lines now
+    const filled = await autoMapForCodes(itemId, clean).catch((e) => { console.error("auto-map held lines failed", e); return { mapped: 0, skipped: [] }; });
+    res.setHeader("X-Held-Lines-Mapped", String(filled.mapped));
     return res.json(saved);
   } catch (err) {
     console.error(err);

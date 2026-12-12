@@ -44,6 +44,7 @@ interface OrderRow {
   province: string | null;
   total_eggs: number;
   accepted_eggs: number;
+  held_count?: number;
   lines: OrderLine[] | null;
 }
 
@@ -819,6 +820,144 @@ function ExpandedCard({ order, onCollapse, onDelete, onRefresh }: {
 
 // ── Upload result modal (mirrors handover _showMakroUploadResult) ─────────────
 
+// ── Held lines: PO lines whose customer code has no item yet ────────────────────
+
+interface HeldLine {
+  id: number; order_number: string; po_number: string | null; delivery_date: string | null; partner_name: string | null;
+  site_name: string | null; customer_item_code: string; item_name: string | null; qty: string; file_unit: string | null;
+  channel: string | null; reason: string | null; candidate_item_id: number | null; candidate_sku: string | null;
+}
+
+function HeldLinesDialog({ onClose, onChanged }: { onClose: () => void; onChanged: () => void }) {
+  const [lines, setLines] = useState<HeldLine[] | null>(null);
+  const [items, setItems] = useState<{ id: number; sku: string; name: string }[]>([]);
+  const [pick, setPick] = useState<Record<number, string>>({});
+  const [filter, setFilter] = useState<Record<number, string>>({});
+  const [busy, setBusy] = useState<number | null>(null);
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const load = useCallback(async () => {
+    const r = await fetch("/api/orders/held-lines");
+    setLines(r.ok ? await r.json() : []);
+  }, []);
+  useEffect(() => {
+    load();
+    fetch("/api/items").then(r => r.json()).then((all: any[]) =>
+      setItems((Array.isArray(all) ? all : [])
+        .filter(i => i.itemRole === "FG" && i.isActive === "active" && i.isSellable)
+        .map(i => ({ id: i.id, sku: i.sku, name: i.name }))
+        .sort((a, b) => a.sku.localeCompare(b.sku))));
+  }, [load]);
+
+  const map = async (h: HeldLine) => {
+    const itemId = Number(pick[h.id] || h.candidate_item_id || 0);
+    if (!itemId) { setMsg({ ok: false, text: "เลือกสินค้าก่อน" }); return; }
+    setBusy(h.id); setMsg(null);
+    try {
+      const r = await fetch(`/api/orders/held-lines/${h.id}/map`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ itemId }) });
+      const j = await r.json();
+      if (!r.ok) { setMsg({ ok: false, text: j.message ?? "จับคู่ไม่สำเร็จ" }); return; }
+      const codeNote = j.codeSaved === "saved" ? " · บันทึกรหัสลูกค้าให้สินค้าแล้ว (อัปโหลดครั้งหน้าจะจับคู่เอง)"
+        : j.codeSaved === "other_item" ? " · ⚠ รหัสนี้ผูกกับสินค้าอื่นอยู่แล้ว ไม่ได้บันทึกซ้ำ" : "";
+      setMsg({ ok: true, text: `จับคู่แล้ว ${j.mapped} รายการ${j.skipped?.length ? ` · ยังค้าง ${j.skipped.length}: ${j.skipped[0].reason}` : ""}${codeNote}` });
+      await load(); onChanged();
+    } finally { setBusy(null); }
+  };
+  const discard = async (h: HeldLine) => {
+    if (!window.confirm(`ไม่เอารายการ ${h.customer_item_code} (PO ${h.po_number ?? h.order_number}) ?`)) return;
+    setBusy(h.id);
+    try {
+      await fetch(`/api/orders/held-lines/${h.id}/discard`, { method: "POST" });
+      await load(); onChanged();
+    } finally { setBusy(null); }
+  };
+
+  return (
+    <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
+      <div className="bg-white rounded-2xl shadow-2xl w-full max-w-4xl flex flex-col max-h-[90vh]">
+        <div className="flex items-center justify-between px-6 py-4 border-b border-[#e5e7eb]">
+          <div>
+            <h2 className="text-[17px] font-semibold text-[#1a1a1a]">รายการรอจับคู่สินค้า</h2>
+            <div className="text-[12px] text-[#888] mt-0.5">บรรทัดใน PO ที่ยังไม่มีสินค้า — ยังไม่เข้าแผน จนกว่าจะจับคู่</div>
+          </div>
+          <button onClick={onClose} className="text-[#888] hover:text-[#333] text-xl leading-none">×</button>
+        </div>
+        {msg && (
+          <div className={`px-6 py-2 text-[12px] border-b ${msg.ok ? "bg-green-50 text-green-800 border-green-100" : "bg-red-50 text-red-700 border-red-100"}`}>{msg.text}</div>
+        )}
+        <div className="overflow-y-auto flex-1 px-6 py-4">
+          {lines === null ? (
+            <div className="text-sm text-[#888] py-8 text-center">กำลังโหลด…</div>
+          ) : lines.length === 0 ? (
+            <div className="text-sm text-[#888] py-8 text-center">ไม่มีรายการรอจับคู่ 🎉</div>
+          ) : (
+            <table className="w-full text-[12px]">
+              <thead>
+                <tr className="text-left text-[#888] border-b border-[#ecedf0]">
+                  <th className="py-1.5 pr-3 font-medium">PO / ส่ง</th>
+                  <th className="py-1.5 pr-3 font-medium">รหัสลูกค้า</th>
+                  <th className="py-1.5 pr-3 font-medium text-right">จำนวน</th>
+                  <th className="py-1.5 pr-3 font-medium">สินค้า</th>
+                  <th className="py-1.5 font-medium" />
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#f0f0f0]">
+                {lines.map(h => {
+                  const q = (filter[h.id] ?? "").toLowerCase();
+                  const opts = items.filter(i => !q || i.sku.toLowerCase().includes(q) || (i.name ?? "").toLowerCase().includes(q)).slice(0, 80);
+                  return (
+                    <tr key={h.id} className="align-top">
+                      <td className="py-2 pr-3 whitespace-nowrap">
+                        <div className="font-mono text-[11px] text-[#0C447C]">{h.po_number ?? h.order_number}</div>
+                        <div className="text-[#888]">{h.partner_name} · {h.site_name}</div>
+                        <div className="text-[#aaa]">{h.delivery_date ? String(h.delivery_date).slice(0, 10) : ""}{h.channel ? ` · ${h.channel === "dc" ? "DC" : "store"}` : ""}</div>
+                      </td>
+                      <td className="py-2 pr-3">
+                        <div className="font-mono">{h.customer_item_code}</div>
+                        <div className="text-[#555] max-w-[220px]">{h.item_name}</div>
+                        {h.reason && <div className="text-amber-700 text-[11px]">{h.reason}</div>}
+                      </td>
+                      <td className="py-2 pr-3 text-right tabular-nums whitespace-nowrap">{Number(h.qty).toLocaleString("th-TH")} {h.file_unit ?? ""}</td>
+                      <td className="py-2 pr-3">
+                        <input
+                          placeholder="ค้นหา SKU / ชื่อ"
+                          value={filter[h.id] ?? ""}
+                          onChange={e => setFilter(p => ({ ...p, [h.id]: e.target.value }))}
+                          className="border border-[#d6d8dc] rounded px-2 py-1 text-[11px] w-full mb-1 focus:outline-none focus:border-[#1E40AF]"
+                        />
+                        <select
+                          value={pick[h.id] ?? (h.candidate_item_id ? String(h.candidate_item_id) : "")}
+                          onChange={e => setPick(p => ({ ...p, [h.id]: e.target.value }))}
+                          className="border border-[#d6d8dc] rounded px-2 py-1 text-[11px] w-full focus:outline-none focus:border-[#1E40AF]"
+                        >
+                          <option value="">— เลือกสินค้า —</option>
+                          {opts.map(i => <option key={i.id} value={i.id}>{i.sku} · {i.name}</option>)}
+                        </select>
+                      </td>
+                      <td className="py-2 whitespace-nowrap text-right">
+                        <button
+                          onClick={() => map(h)} disabled={busy === h.id}
+                          className="px-3 py-1 rounded bg-[#1a1a1a] text-white text-[11px] font-medium hover:bg-[#333] disabled:opacity-50"
+                        >
+                          {busy === h.id ? "…" : "จับคู่"}
+                        </button>
+                        <button onClick={() => discard(h)} disabled={busy === h.id} className="ml-1 px-2 py-1 text-[11px] text-[#888] hover:text-red-600">ไม่เอา</button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          )}
+        </div>
+        <div className="flex justify-end px-6 py-3 border-t border-[#e5e7eb] bg-[#fafbfc]">
+          <button onClick={onClose} className="px-4 py-1.5 rounded border border-[#d6d8dc] text-[12px] font-medium hover:bg-[#f1f3f5]">ปิด</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function UploadResultModal({ result, onClose, onCommit }: {
   result: NonNullable<ReturnType<typeof useState<any>>[0]>;
   onClose: () => void;
@@ -1027,7 +1166,7 @@ function UploadResultModal({ result, onClose, onCommit }: {
 
           {convertFailed.length > 0 && (
             <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[12px] text-red-700">
-              {convertFailed.length} รายการแปลงเป็นแพ็คไม่ได้ จะไม่ถูกสร้าง —
+              {convertFailed.length} รายการแปลงเป็นแพ็คไม่ได้ จะถูกเก็บเป็น "รอจับคู่" (ยังไม่เข้าแผน) —
               {" "}{convertFailed[0].convertError} (เช่น {convertFailed[0].internalSku})
             </div>
           )}
@@ -1041,7 +1180,7 @@ function UploadResultModal({ result, onClose, onCommit }: {
           {unmatched.length > 0 && (
             <div className="space-y-2">
               <div className="text-[13px] font-semibold text-amber-700">
-                Unmatched lines (codes not in master data):
+                Unmatched lines (codes not in master data) — kept as "waiting for mapping":
               </div>
               <div className="overflow-x-auto rounded-lg border border-amber-200">
                 <table className="w-full text-[12px] border-collapse">
@@ -1064,7 +1203,8 @@ function UploadResultModal({ result, onClose, onCommit }: {
                 </table>
               </div>
               <p className="text-[11px] text-[#888]">
-                Unmatched lines will be skipped — add them to Items master data to include next time.
+                รายการเหล่านี้จะถูกเก็บเป็น <b>"รอจับคู่"</b> — ออเดอร์ถูกสร้างตามปกติ แต่ยังไม่เข้าแผนการผลิต/จัดส่ง จนกว่าจะจับคู่กับสินค้า
+                (ที่ปุ่ม "รอจับคู่" หน้าออเดอร์ หรือเพิ่มรหัสลูกค้าที่หน้าสินค้า — ระบบจะเติมให้อัตโนมัติ)
               </p>
             </div>
           )}
@@ -1087,7 +1227,7 @@ function UploadResultModal({ result, onClose, onCommit }: {
             </button>
             <button
               onClick={handleCommit}
-              disabled={!allPosSiteAssigned || committing || matched.length === 0}
+              disabled={!allPosSiteAssigned || committing || lines.length === 0}
               className="px-5 py-2 text-sm bg-[#185FA5] text-white rounded-lg font-semibold hover:bg-[#1450A0] disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2"
             >
               {committing && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
@@ -1144,6 +1284,7 @@ export default function OrdersGrid() {
   const thaiRef  = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState("");
+  const [showHeld, setShowHeld] = useState(false);
   const [partners, setPartners] = useState<{ id: number; nickname: string; code: string }[]>([]);
   // Upload result modal (shown after file is parsed — mirrors handover _showMakroUploadResult)
   const [uploadResult, setUploadResult] = useState<{
@@ -1186,6 +1327,7 @@ export default function OrdersGrid() {
   }, [dateMode, date]);
 
   useEffect(() => { fetchOrders(); }, [fetchOrders]);
+  const heldTotal = useMemo(() => orders.reduce((n, o) => n + (o.held_count ?? 0), 0), [orders]);
 
   // Fetch partners for upload flow
   useEffect(() => {
@@ -1243,6 +1385,7 @@ export default function OrdersGrid() {
         partnerId: partner.id,
         partnerName: partner.nickname,
         pos: parsedPOs.map(po => ({
+          channel: channelOf(po),
           poNumber: po.poNumber,
           orderDate: po.orderDate,
           deliveryDate: po.deliveryDate,
@@ -1279,6 +1422,13 @@ export default function OrdersGrid() {
               eggsPerPack:  match?.eggs_per_pack ? Number(match.eggs_per_pack) : null,
               sellingUnit:  match?.selling_unit ?? null,
               mapped: match !== null,
+              fileUnit: l.unitType ?? null,
+              packingSize: l.packingSize ?? null,
+              heldReason: match
+                ? null
+                : ((lookupMap as any).__ambiguous?.[l.customerItemCode]
+                    ? `รหัสตรงกับสินค้า ${(lookupMap as any).__ambiguous[l.customerItemCode].length} รายการ — เลือกไม่ได้`
+                    : "ไม่พบรหัสในข้อมูลหลัก"),
               ...qty,
             };
           }),
@@ -1374,7 +1524,22 @@ export default function OrdersGrid() {
             : {}),
         }))
         .filter(l => l.quantity > 0);
-      if (!mappedLines.length) continue;
+      // lines with no item (or that cannot be converted) are kept as "waiting for mapping", never dropped
+      const heldLines = po.lines
+        .filter(l => !l.mapped || !l.itemId || l.convertError)
+        .map(l => ({
+          customerItemCode: String(l.customerItemCode),
+          itemName: l.itemNameFromFile || undefined,
+          qty: Number(l.poQty),
+          fileUnit: l.fileUnit || undefined,
+          packingSize: l.packingSize || undefined,
+          unitPrice: Number(l.poPrice) || undefined,
+          channel: (po as any).channel || undefined,
+          reason: l.convertError || l.heldReason || "ไม่พบรหัสในข้อมูลหลัก",
+          candidateItemId: l.itemId ? Number(l.itemId) : undefined,
+        }))
+        .filter(l => l.customerItemCode && l.qty > 0);
+      if (!mappedLines.length && !heldLines.length) continue;
       const thisSiteId = poSiteIds?.[po.poNumber] ?? (po as any).deliverySiteId ?? siteId;
       const res = await fetch("/api/orders", {
         method: "POST",
@@ -1390,6 +1555,7 @@ export default function OrdersGrid() {
           totalAmount: mappedLines.reduce((s, l) => s + l.unitPrice * l.quantity, 0),
           notes: `PO: ${po.poNumber}`,
           products: mappedLines,
+          heldLines,
         }),
       });
       if (!res.ok) {
@@ -1775,6 +1941,13 @@ export default function OrdersGrid() {
               }
             </button>
 
+            <button
+              onClick={() => setShowHeld(true)}
+              className={`flex items-center gap-1 px-3.5 py-1.5 rounded border text-[12px] font-medium select-none ${heldTotal > 0 ? "border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100" : "border-[#d6d8dc] bg-white text-[#333] hover:bg-[#f1f3f5]"}`}
+            >
+              ⏳ รอจับคู่{heldTotal > 0 ? ` (${heldTotal})` : ""}
+            </button>
+
             {uploadError && (
               <span className="text-[11px] text-red-600 bg-red-50 border border-red-200 px-2 py-1 rounded-md">
                 {uploadError}
@@ -1842,6 +2015,8 @@ export default function OrdersGrid() {
         </div>
 
         {/* Upload result modal — mirrors handover _showMakroUploadResult */}
+        {showHeld && <HeldLinesDialog onClose={() => setShowHeld(false)} onChanged={fetchOrders} />}
+
         {uploadResult && (
           <UploadResultModal
             result={uploadResult}
@@ -1957,6 +2132,17 @@ export default function OrdersGrid() {
                               ? <code className="font-mono text-xs text-[#0C447C]">{order.po_number}</code>
                               : <span className="text-[11px] text-[#aaa] bg-[#f1f3f5] px-1.5 py-0.5 rounded">no PO</span>
                             }
+                            {(order.held_count ?? 0) > 0 && (
+                              <div className="mt-0.5">
+                                <button
+                                  onClick={(e) => { e.stopPropagation(); setShowHeld(true); }}
+                                  className="text-[10px] font-semibold text-amber-800 bg-amber-100 hover:bg-amber-200 px-1.5 py-0.5 rounded"
+                                  title="มีรายการที่ยังไม่จับคู่สินค้า — ยังไม่เข้าแผน"
+                                >
+                                  ⏳ รอจับคู่ {order.held_count}
+                                </button>
+                              </div>
+                            )}
                           </td>
                           <td className="px-3 py-2.5">
                             <div className="text-sm text-[#333]">{order.delivery_site_name}</div>
