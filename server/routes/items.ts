@@ -211,6 +211,15 @@ router.put("/:id/customer-codes", async (req, res) => {
   }
 });
 
+/** Packs per basket: as sent, else eggs per basket ÷ eggs per pack when it divides evenly, else unchanged. */
+function packPerBasketFor(data: any): number | null | undefined {
+  if (data.pack_per_basket !== undefined) return data.pack_per_basket;
+  const basket = Number(data.eggs_per_basket);
+  const pack = Number(data.eggs_per_pack);
+  if (basket > 0 && pack > 0 && basket % pack === 0) return basket / pack;
+  return undefined;
+}
+
 router.post("/", async (req, res) => {
   try {
     const data = req.body;
@@ -231,9 +240,11 @@ router.post("/", async (req, res) => {
       basketUnit: data.basket_unit ?? null,
       eggsPerBasket: data.eggs_per_basket ?? null,
       eggsPerPack: data.eggs_per_pack ?? null,
-      eggsPerPalette: data.eggs_per_palette ?? null,
-      packPerBasket: data.pack_per_basket ?? null,
-      basketPerPalette: data.basket_per_palette ?? null,
+      // The item form does not send these three. A missing value must leave the stored one alone
+      // (undefined is skipped by the update); only an explicit null clears it.
+      eggsPerPalette: data.eggs_per_palette,
+      packPerBasket: packPerBasketFor(data),
+      basketPerPalette: data.basket_per_palette,
       isEgg: data.is_egg ?? false,
       primarySize: data.primary_size ?? null,
       secondarySize: data.secondary_size ?? null,
