@@ -110,9 +110,29 @@ function norm(s: string): string {
 
 // ── File parsing ──────────────────────────────────────────────────────────────
 
+/** Workbooks start with the ZIP signature (xlsx) or the OLE signature (xls); anything else is text (CSV). */
+function isWorkbook(bytes: Uint8Array): boolean {
+  const zip = bytes[0] === 0x50 && bytes[1] === 0x4b;
+  const ole = bytes[0] === 0xd0 && bytes[1] === 0xcf && bytes[2] === 0x11 && bytes[3] === 0xe0;
+  return zip || ole;
+}
+
+/** UTF-8 if the bytes are valid UTF-8, otherwise Thai Windows-874 (what BigC's CSV export uses). */
+export function decodeThaiText(bytes: Uint8Array): string {
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes).replace(/^\uFEFF/, "");
+  } catch {
+    return new TextDecoder("windows-874").decode(bytes);
+  }
+}
+
 export async function parseFile(format: POFormat, file: File): Promise<ParsedPO[]> {
-  const buf = await file.arrayBuffer();
-  const wb = XLSX.read(new Uint8Array(buf), { type: "array", codepage: 874, cellDates: true });
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  // CSV: decode the text ourselves (the codepage option does not apply here) and keep every cell as text,
+  // so PO numbers keep their leading zeros. Workbooks are read as before.
+  const wb = isWorkbook(bytes)
+    ? XLSX.read(bytes, { type: "array", codepage: 874, cellDates: true })
+    : XLSX.read(decodeThaiText(bytes), { type: "string", raw: true });
   const ws = wb.Sheets[wb.SheetNames[0]];
   const rows: any[][] = XLSX.utils.sheet_to_json(ws, { header: 1, defval: "" });
 
