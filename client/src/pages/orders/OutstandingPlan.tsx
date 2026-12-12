@@ -32,7 +32,12 @@ function fmtDay(iso: string | null | undefined): string {
 }
 const fmtNum = (n: number) => Math.round(n).toLocaleString("th-TH");
 
-export default function OutstandingPlan({ onPlanned, onShowDrafts }: { onPlanned: () => void; onShowDrafts: () => void }) {
+export default function OutstandingPlan({ onPlanned, onShowDrafts, onCount, reloadKey }: {
+  onPlanned: () => void;
+  onShowDrafts: () => void;
+  onCount?: (n: number) => void;     // how many orders are waiting (shown on the tab)
+  reloadKey?: unknown;               // changes when the orders were refreshed elsewhere (upload, confirm)
+}) {
   const [rows, setRows] = useState<Row[] | null>(null);
   const [draftCount, setDraftCount] = useState(0);
   const [selected, setSelected] = useState<Set<number>>(new Set());
@@ -55,7 +60,8 @@ export default function OutstandingPlan({ onPlanned, onShowDrafts }: { onPlanned
       setRows([]);
     }
   }, []);
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => { load(); }, [load, reloadKey]);
+  useEffect(() => { if (rows) onCount?.(rows.length); }, [rows, onCount]);
 
   const customers = useMemo(() => Array.from(new Set((rows ?? []).map(r => r.partner_name))).sort(), [rows]);
   const dates = useMemo(() => {

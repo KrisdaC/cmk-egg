@@ -1286,7 +1286,8 @@ export default function OrdersGrid() {
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState("");
   const [showHeld, setShowHeld] = useState(false);
-  const [tab, setTab] = useState<"orders" | "outstanding">("orders");
+  const [tab, setTab] = useState<"orders" | "outstanding">("outstanding");
+  const [outstandingCount, setOutstandingCount] = useState<number | null>(null);
   const [partners, setPartners] = useState<{ id: number; nickname: string; code: string }[]>([]);
   // Upload result modal (shown after file is parsed — mirrors handover _showMakroUploadResult)
   const [uploadResult, setUploadResult] = useState<{
@@ -1749,7 +1750,7 @@ export default function OrdersGrid() {
         <div className="flex items-end gap-0 border-b border-[#e3e5e8]">
           {([
             { key: "orders" as const, label: "คำสั่งซื้อ", n: filtered.length },
-            { key: "outstanding" as const, label: "รอวางแผน", n: null as number | null },
+            { key: "outstanding" as const, label: "รอวางแผน", n: outstandingCount },
           ]).map(t => (
             <button
               key={t.key}
@@ -1764,8 +1765,148 @@ export default function OrdersGrid() {
           ))}
         </div>
 
+        {/* Action row */}
+        <div className="flex items-center justify-between">
+          {/* Hidden file inputs — one per format, matching the handover */}
+          <input ref={makroRef} type="file" accept={FORMAT_ACCEPT.makro}    className="hidden" onChange={handleFileChange("makro")} />
+          <input ref={bigcRef}  type="file" accept={FORMAT_ACCEPT.bigc}     className="hidden" onChange={handleFileChange("bigc")} />
+          <input ref={thaiRef}  type="file" accept={FORMAT_ACCEPT.thaifood} className="hidden" onChange={handleFileChange("thaifood")} />
+
+          <div className="flex items-center gap-2">
+            {/* Upload PO button — opens modal */}
+            <button
+              onClick={() => setShowUploadModal(true)}
+              disabled={uploading}
+              className="flex items-center gap-1 px-3.5 py-1.5 rounded border border-[#d6d8dc] bg-white text-[12px] font-medium text-[#333] hover:bg-[#f1f3f5] select-none disabled:opacity-60"
+            >
+              {uploading
+                ? <><Loader2 className="w-3.5 h-3.5 animate-spin mr-1" /> กำลังประมวลผล…</>
+                : <>⬆ อัปโหลด PO</>
+              }
+            </button>
+
+            <button
+              onClick={() => setShowHeld(true)}
+              className={`flex items-center gap-1 px-3.5 py-1.5 rounded border text-[12px] font-medium select-none ${heldTotal > 0 ? "border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100" : "border-[#d6d8dc] bg-white text-[#333] hover:bg-[#f1f3f5]"}`}
+            >
+              ⏳ รอจับคู่{heldTotal > 0 ? ` (${heldTotal})` : ""}
+            </button>
+
+            {uploadError && (
+              <span className="text-[11px] text-red-600 bg-red-50 border border-red-200 px-2 py-1 rounded-md">
+                {uploadError}
+              </span>
+            )}
+          </div>
+
+          {/* Upload PO modal */}
+          {showUploadModal && (
+            <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
+              <div className="bg-white rounded-xl shadow-2xl w-full max-w-sm">
+                <div className="flex items-center justify-between px-5 pt-5 pb-4 border-b border-[#e5e7eb]">
+                  <div>
+                    <div className="font-semibold text-base">อัปโหลด PO</div>
+                    <div className="text-xs text-muted-foreground mt-0.5">เลือกลูกค้าเพื่อเริ่มต้น</div>
+                  </div>
+                  <button onClick={() => setShowUploadModal(false)} className="text-muted-foreground hover:text-foreground p-1 rounded hover:bg-[#f5f5f5]">
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+                <div className="px-4 py-4 space-y-2">
+                  {([
+                    { format: "makro"    as POFormat, ref: makroRef, label: "Makro",    detail: "xlsx", color: "#A32D2D", bg: "#FCEBEB" },
+                    { format: "bigc"     as POFormat, ref: bigcRef,  label: "BigC",     detail: "csv หรือ xlsx", color: "#3B6D11", bg: "#EAF3DE" },
+                    { format: "thaifood" as POFormat, ref: thaiRef,  label: "Thaifood", detail: "xlsx", color: "#185FA5", bg: "#E6F1FB" },
+                  ]).map(({ format, ref, label, detail, color, bg }) => (
+                    <button
+                      key={format}
+                      onClick={() => { setShowUploadModal(false); ref.current?.click(); }}
+                      className="w-full flex items-center gap-3 px-4 py-3 rounded-lg border border-[#e5e7eb] hover:border-[#d0d0d0] hover:bg-[#fafafa] transition-colors text-left"
+                    >
+                      <span className="w-8 h-8 rounded-md flex items-center justify-center text-[11px] font-bold flex-shrink-0"
+                        style={{ background: bg, color }}
+                      >
+                        {label.slice(0, 2).toUpperCase()}
+                      </span>
+                      <div>
+                        <div className="text-sm font-medium text-[#1a1a1a]">{label}</div>
+                        <div className="text-[11px] text-[#888]">{detail}</div>
+                      </div>
+                    </button>
+                  ))}
+                  <button
+                    disabled
+                    className="w-full flex items-center gap-3 px-4 py-3 rounded-lg border border-[#e5e7eb] opacity-45 cursor-not-allowed text-left"
+                  >
+                    <span className="w-8 h-8 rounded-md flex items-center justify-center text-[11px] font-bold flex-shrink-0 bg-[#f5f5f5] text-[#aaa]">CJ</span>
+                    <div>
+                      <div className="text-sm font-medium text-[#aaa]">CJ Express</div>
+                      <div className="text-[11px] text-[#bbb] italic">ยังไม่ได้ตั้งค่ารูปแบบไฟล์</div>
+                    </div>
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          <button
+            onClick={() => navigate(`/orders/new`)}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#1a1a1a] text-white text-sm font-medium hover:bg-[#333]"
+          >
+            <Plus className="w-4 h-4" />
+            Order
+          </button>
+        </div>
+
+        {/* Upload result modal — mirrors handover _showMakroUploadResult */}
+        {showHeld && <HeldLinesDialog onClose={() => setShowHeld(false)} onChanged={fetchOrders} />}
+
+        {uploadResult && (
+          <UploadResultModal
+            result={uploadResult}
+            onClose={() => setUploadResult(null)}
+            onCommit={handleUploadCommit}
+          />
+        )}
+
+        {/* Site picker modal — appears when partner has multiple delivery sites */}
+        {sitePicker && (
+          <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
+            <div className="bg-white rounded-xl shadow-2xl w-full max-w-sm">
+              <div className="px-5 pt-5 pb-3 border-b border-[#e5e7eb] flex items-center justify-between">
+                <div>
+                  <div className="font-semibold text-sm">เลือก Delivery Site</div>
+                  <div className="text-xs text-muted-foreground mt-0.5">{sitePicker.partnerName} · {sitePicker.sites.length} สาขา</div>
+                </div>
+                <button onClick={() => setSitePicker(null)} className="text-[#aaa] hover:text-[#555]">
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="px-3 py-2 max-h-72 overflow-y-auto divide-y divide-[#f0f0f0]">
+                {sitePicker.sites.map(site => (
+                  <button
+                    key={site.id}
+                    onClick={() => handleSiteConfirm(site.id)}
+                    className="w-full text-left px-3 py-2.5 text-sm hover:bg-[#E6F1FB] rounded-md transition-colors"
+                  >
+                    {site.displayName}
+                  </button>
+                ))}
+              </div>
+              <div className="px-5 pb-4 pt-2 text-right">
+                <button onClick={() => setSitePicker(null)} className="text-sm text-muted-foreground hover:text-foreground">
+                  ยกเลิก
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+
         {tab === "outstanding" && (
           <OutstandingPlan
+            reloadKey={orders}
+            onCount={setOutstandingCount}
             onPlanned={fetchOrders}
             onShowDrafts={() => { setStatusFilter("drafting"); setTab("orders"); }}
           />
@@ -1941,143 +2082,6 @@ export default function OrdersGrid() {
             </div>
           </div>
         </div>
-
-        {/* Action row */}
-        <div className="flex items-center justify-between">
-          {/* Hidden file inputs — one per format, matching the handover */}
-          <input ref={makroRef} type="file" accept={FORMAT_ACCEPT.makro}    className="hidden" onChange={handleFileChange("makro")} />
-          <input ref={bigcRef}  type="file" accept={FORMAT_ACCEPT.bigc}     className="hidden" onChange={handleFileChange("bigc")} />
-          <input ref={thaiRef}  type="file" accept={FORMAT_ACCEPT.thaifood} className="hidden" onChange={handleFileChange("thaifood")} />
-
-          <div className="flex items-center gap-2">
-            {/* Upload PO button — opens modal */}
-            <button
-              onClick={() => setShowUploadModal(true)}
-              disabled={uploading}
-              className="flex items-center gap-1 px-3.5 py-1.5 rounded border border-[#d6d8dc] bg-white text-[12px] font-medium text-[#333] hover:bg-[#f1f3f5] select-none disabled:opacity-60"
-            >
-              {uploading
-                ? <><Loader2 className="w-3.5 h-3.5 animate-spin mr-1" /> กำลังประมวลผล…</>
-                : <>⬆ อัปโหลด PO</>
-              }
-            </button>
-
-            <button
-              onClick={() => setShowHeld(true)}
-              className={`flex items-center gap-1 px-3.5 py-1.5 rounded border text-[12px] font-medium select-none ${heldTotal > 0 ? "border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100" : "border-[#d6d8dc] bg-white text-[#333] hover:bg-[#f1f3f5]"}`}
-            >
-              ⏳ รอจับคู่{heldTotal > 0 ? ` (${heldTotal})` : ""}
-            </button>
-
-            {uploadError && (
-              <span className="text-[11px] text-red-600 bg-red-50 border border-red-200 px-2 py-1 rounded-md">
-                {uploadError}
-              </span>
-            )}
-          </div>
-
-          {/* Upload PO modal */}
-          {showUploadModal && (
-            <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
-              <div className="bg-white rounded-xl shadow-2xl w-full max-w-sm">
-                <div className="flex items-center justify-between px-5 pt-5 pb-4 border-b border-[#e5e7eb]">
-                  <div>
-                    <div className="font-semibold text-base">อัปโหลด PO</div>
-                    <div className="text-xs text-muted-foreground mt-0.5">เลือกลูกค้าเพื่อเริ่มต้น</div>
-                  </div>
-                  <button onClick={() => setShowUploadModal(false)} className="text-muted-foreground hover:text-foreground p-1 rounded hover:bg-[#f5f5f5]">
-                    <X className="w-4 h-4" />
-                  </button>
-                </div>
-                <div className="px-4 py-4 space-y-2">
-                  {([
-                    { format: "makro"    as POFormat, ref: makroRef, label: "Makro",    detail: "xlsx", color: "#A32D2D", bg: "#FCEBEB" },
-                    { format: "bigc"     as POFormat, ref: bigcRef,  label: "BigC",     detail: "csv หรือ xlsx", color: "#3B6D11", bg: "#EAF3DE" },
-                    { format: "thaifood" as POFormat, ref: thaiRef,  label: "Thaifood", detail: "xlsx", color: "#185FA5", bg: "#E6F1FB" },
-                  ]).map(({ format, ref, label, detail, color, bg }) => (
-                    <button
-                      key={format}
-                      onClick={() => { setShowUploadModal(false); ref.current?.click(); }}
-                      className="w-full flex items-center gap-3 px-4 py-3 rounded-lg border border-[#e5e7eb] hover:border-[#d0d0d0] hover:bg-[#fafafa] transition-colors text-left"
-                    >
-                      <span className="w-8 h-8 rounded-md flex items-center justify-center text-[11px] font-bold flex-shrink-0"
-                        style={{ background: bg, color }}
-                      >
-                        {label.slice(0, 2).toUpperCase()}
-                      </span>
-                      <div>
-                        <div className="text-sm font-medium text-[#1a1a1a]">{label}</div>
-                        <div className="text-[11px] text-[#888]">{detail}</div>
-                      </div>
-                    </button>
-                  ))}
-                  <button
-                    disabled
-                    className="w-full flex items-center gap-3 px-4 py-3 rounded-lg border border-[#e5e7eb] opacity-45 cursor-not-allowed text-left"
-                  >
-                    <span className="w-8 h-8 rounded-md flex items-center justify-center text-[11px] font-bold flex-shrink-0 bg-[#f5f5f5] text-[#aaa]">CJ</span>
-                    <div>
-                      <div className="text-sm font-medium text-[#aaa]">CJ Express</div>
-                      <div className="text-[11px] text-[#bbb] italic">ยังไม่ได้ตั้งค่ารูปแบบไฟล์</div>
-                    </div>
-                  </button>
-                </div>
-              </div>
-            </div>
-          )}
-
-          <button
-            onClick={() => navigate(`/orders/new`)}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#1a1a1a] text-white text-sm font-medium hover:bg-[#333]"
-          >
-            <Plus className="w-4 h-4" />
-            Order
-          </button>
-        </div>
-
-        {/* Upload result modal — mirrors handover _showMakroUploadResult */}
-        {showHeld && <HeldLinesDialog onClose={() => setShowHeld(false)} onChanged={fetchOrders} />}
-
-        {uploadResult && (
-          <UploadResultModal
-            result={uploadResult}
-            onClose={() => setUploadResult(null)}
-            onCommit={handleUploadCommit}
-          />
-        )}
-
-        {/* Site picker modal — appears when partner has multiple delivery sites */}
-        {sitePicker && (
-          <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
-            <div className="bg-white rounded-xl shadow-2xl w-full max-w-sm">
-              <div className="px-5 pt-5 pb-3 border-b border-[#e5e7eb] flex items-center justify-between">
-                <div>
-                  <div className="font-semibold text-sm">เลือก Delivery Site</div>
-                  <div className="text-xs text-muted-foreground mt-0.5">{sitePicker.partnerName} · {sitePicker.sites.length} สาขา</div>
-                </div>
-                <button onClick={() => setSitePicker(null)} className="text-[#aaa] hover:text-[#555]">
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-              <div className="px-3 py-2 max-h-72 overflow-y-auto divide-y divide-[#f0f0f0]">
-                {sitePicker.sites.map(site => (
-                  <button
-                    key={site.id}
-                    onClick={() => handleSiteConfirm(site.id)}
-                    className="w-full text-left px-3 py-2.5 text-sm hover:bg-[#E6F1FB] rounded-md transition-colors"
-                  >
-                    {site.displayName}
-                  </button>
-                ))}
-              </div>
-              <div className="px-5 pb-4 pt-2 text-right">
-                <button onClick={() => setSitePicker(null)} className="text-sm text-muted-foreground hover:text-foreground">
-                  ยกเลิก
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
 
         {/* Orders table */}
         {loading ? (
