@@ -387,7 +387,10 @@ router.get("/list-view", async (req, res) => {
             'item_id',       oi.item_id,
             'sku',           i.sku,
             'name',          i.name,
-            'selling_unit',  COALESCE(i.selling_unit, ''),
+            -- a line made from a customer order in cartons stores PACKS in quantity: label it with the pack unit
+            'selling_unit',  CASE WHEN oi.selling_qty IS NOT NULL THEN COALESCE(NULLIF(i.pack_unit, ''), i.selling_unit, '') ELSE COALESCE(i.selling_unit, '') END,
+            'ordered_qty',   oi.selling_qty,
+            'ordered_unit',  oi.selling_unit,
             'po_qty',        oi.quantity,
             'accepted_qty',  oi.accepted_qty,
             'eggs_per_pack', COALESCE(i.eggs_per_pack, 1),
@@ -494,6 +497,8 @@ router.get("/daily", async (req, res) => {
         oi.quantity       AS po_qty,
         COALESCE(oi.accepted_qty, oi.quantity) AS order_qty,
         oi.planning_qty,
+        oi.selling_qty,
+        oi.selling_unit   AS ordered_unit,
         i.sku,
         i.name            AS item_name,
         i.selling_unit,
@@ -554,15 +559,21 @@ router.get("/daily", async (req, res) => {
         };
       }
       if (row.order_id && row.line_id) {
+        // quantity is stored in PACKS when the customer ordered in cartons (selling_qty is set):
+        // the unit of the quantity is then the pack unit, and one unit is one pack of eggs
+        const qtyInPacks = row.selling_qty != null;
+        const eggsPerPackN = row.eggs_per_pack ? Number(row.eggs_per_pack) : 1;
         partner.orders[row.order_id].lines.push({
           lineId: row.line_id,
           itemId: row.item_id,
           sku: row.sku,
           itemName: row.item_name,
-          sellingUnit: row.selling_unit,
+          sellingUnit: qtyInPacks ? (row.pack_unit || row.selling_unit) : row.selling_unit,
           packUnit: row.pack_unit || row.selling_unit,
-          eggsPerPack: row.eggs_per_pack ? Number(row.eggs_per_pack) : 1,
-          eggsPerSellingUnit: eggsPerSellingUnit(row),
+          eggsPerPack: eggsPerPackN,
+          eggsPerSellingUnit: qtyInPacks ? eggsPerPackN : eggsPerSellingUnit(row),
+          orderedQty: row.selling_qty ?? null,
+          orderedUnit: row.ordered_unit ?? null,
           primarySize: row.primary_size,
           secondarySize: row.secondary_size,
           itemRole: row.item_role ?? null,
