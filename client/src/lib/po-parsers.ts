@@ -6,6 +6,10 @@ export interface ParsedPOLine {
   itemName: string;
   poQty: number;
   poPrice: number;
+  // BigC only: what the file says about the carton (cross-check against the item master)
+  unitType?: string;       // "carton"
+  packingSize?: number;    // packs per carton
+  fileTotalQty?: number;   // Order Quantity x Packing Size, in packs
 }
 
 export interface ParsedPO {
@@ -17,6 +21,7 @@ export interface ParsedPO {
   _shipTo?: string;       // raw ship-to address text (Makro)
   _branchCode?: string;   // extracted branch code from PO number (Makro)
   _shipToCode?: string;   // Ship To EAN/code column (BigC)
+  _poType?: string;       // BigC PO Type: 0 = store delivery, 3 = DC delivery
 }
 
 export type POFormat = "makro" | "bigc" | "thaifood";
@@ -297,7 +302,15 @@ function parseBigC(rows: any[][]): ParsedPO[] {
   const cItemCode   = header.findIndex(h => /internal.?product.?code|item.?code/i.test(h));
   const cEan        = header.findIndex(h => /^ean.?product/i.test(h));
   const cOrderQty   = header.findIndex(h => /order.?qty|order.?quantity/i.test(h));
-  const cPrice      = header.findIndex(h => /price|unit.?price/i.test(h));
+  // Price Per Unit is the price of one pack; "Gross Case Price" (per carton) would match /price/ first
+  const cPrice      = (() => {
+    const perUnit = header.findIndex(h => /price.?per.?unit/i.test(h));
+    return perUnit >= 0 ? perUnit : header.findIndex(h => /price|unit.?price/i.test(h));
+  })();
+  const cPoType     = header.findIndex(h => /^po.?type/i.test(h));
+  const cPackSize   = header.findIndex(h => /^packing.?size/i.test(h));
+  const cUnitType   = header.findIndex(h => /^unit.?type/i.test(h));
+  const cTotalQty   = header.findIndex(h => /^total.?quantity/i.test(h));
 
   const poMap: Record<string, ParsedPO> = {};
 
@@ -317,6 +330,7 @@ function parseBigC(rows: any[][]): ParsedPO[] {
         deliveryDate: cDelivDate >= 0 ? parseDateCell(r[cDelivDate]) : parseDateCell(r[2]),
         lines: [],
         _shipToCode: shipToCode || undefined,
+        _poType: cPoType >= 0 ? String(r[cPoType] ?? "").trim() || undefined : undefined,
       };
     }
 
@@ -331,6 +345,9 @@ function parseBigC(rows: any[][]): ParsedPO[] {
         itemName: String(r[cItemCode >= 0 ? cItemCode + 1 : 24] ?? ""),
         poQty,
         poPrice,
+        unitType: cUnitType >= 0 ? String(r[cUnitType] ?? "").trim() || undefined : undefined,
+        packingSize: cPackSize >= 0 && Number(r[cPackSize]) > 0 ? Number(r[cPackSize]) : undefined,
+        fileTotalQty: cTotalQty >= 0 && Number(r[cTotalQty]) > 0 ? Number(r[cTotalQty]) : undefined,
       });
     }
   }

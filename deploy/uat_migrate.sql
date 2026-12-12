@@ -1,4 +1,4 @@
--- UAT migration: 0002 + 0018 → 0042 (consolidated, safe to re-run).
+-- UAT migration: 0002 + 0018 → 0043 (consolidated, safe to re-run).
 -- Generated from migrations/*.sql. Every statement is IF NOT EXISTS, except 0030
 -- (data backfill) which is guarded so it only runs once. One transaction: all or nothing.
 -- Run:  psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f deploy/uat_migrate.sql
@@ -394,5 +394,12 @@ WHERE btrim(coalesce(ibp.barcode_label, '')) <> ''
 CREATE UNIQUE INDEX IF NOT EXISTS icc_partner_code_channel_unique
   ON item_customer_codes (partner_id, customer_product_code, (coalesce(channel, '')))
   WHERE is_active;
+
+-- ===== 0043_order_item_selling_qty.sql =====
+-- Two quantities on an order line (UAT finding X2 / B1).
+-- quantity (existing) stays the PACK quantity that production, packing and trips read.
+-- selling_qty / selling_unit hold what the customer ordered (BigC: cartons / ตะกร้า).
+ALTER TABLE order_items ADD COLUMN IF NOT EXISTS selling_qty  integer;
+ALTER TABLE order_items ADD COLUMN IF NOT EXISTS selling_unit text;
 
 COMMIT;

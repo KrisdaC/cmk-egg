@@ -1195,6 +1195,9 @@ export const orderItems = pgTable("order_items", {
   poPrice: decimal("po_price", { precision: 10, scale: 2 }),
   priceStatus: text("price_status"), // match, mismatch, missing
   customerItemCode: text("customer_item_code"),
+  // what the customer ordered, in the item's selling unit (quantity above is the pack quantity)
+  sellingQty: integer("selling_qty"),
+  sellingUnit: text("selling_unit"),
 });
 
 export const orderStatusHistory = pgTable("order_status_history", {

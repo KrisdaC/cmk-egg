@@ -17,6 +17,12 @@ export interface UploadReviewLine {
   eggsPerPack: number | null;
   sellingUnit: string | null;
   mapped: boolean;
+  // BigC: the file quantity is in cartons (selling unit); packQty is derived from it
+  sellingQty?: number | null;
+  packQty?: number | null;
+  packPerBasket?: number | null;
+  convertError?: string | null;   // set when the item cannot be converted: the line is not created
+  sizeWarning?: string | null;    // file packing size differs from the item
 }
 
 export interface UploadReviewPO {

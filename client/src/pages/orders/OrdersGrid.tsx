@@ -3,6 +3,7 @@ import { useLocation } from "wouter";
 import { ChevronLeft, ChevronRight, ChevronDown, Loader2, Plus, RefreshCw, X } from "lucide-react";
 import { parseFile, detectSiteFromPO, FORMAT_ACCEPT, type POFormat, type DeliverySite } from "@/lib/po-parsers";
 import type { UploadReviewData } from "./POUploadReview";
+import { toPackQty, packingSizeMismatch } from "@shared/order-qty";
 import { useToast } from "@/hooks/use-toast";
 
 import { todayBkk, addDaysISO } from "@shared/date";
@@ -841,6 +842,9 @@ function UploadResultModal({ result, onClose, onCommit }: {
   const lines = result.reviewBase.pos.flatMap((po: any) => po.lines);
   const matched = lines.filter((l: any) => l.mapped);
   const unmatched = lines.filter((l: any) => !l.mapped);
+  const hasPackQty = matched.some((l: any) => l.packQty != null || l.convertError);
+  const convertFailed = matched.filter((l: any) => l.convertError);
+  const sizeWarned = matched.filter((l: any) => l.sizeWarning);
 
   const selectedSite = result.sites.find((s: DeliverySite) => s.id === selectedSiteId);
 
@@ -998,7 +1002,11 @@ function UploadResultModal({ result, onClose, onCommit }: {
                       {result.format === "makro" ? "Makro code" : result.format === "bigc" ? "EAN / Item code" : "Item code"}
                     </th>
                     <th className="text-left px-3 py-2 border-b border-[#ecedf0] font-semibold text-[#555]">SKU / Item</th>
+                    <th className="text-left px-3 py-2 border-b border-[#ecedf0] font-semibold text-[#555] whitespace-nowrap">หน่วยขาย · Selling unit</th>
                     <th className="text-right px-3 py-2 border-b border-[#ecedf0] font-semibold text-[#555]">PO qty</th>
+                    {hasPackQty && (
+                      <th className="text-right px-3 py-2 border-b border-[#ecedf0] font-semibold text-[#555] whitespace-nowrap">จำนวนแพ็ค · Packs</th>
+                    )}
                   </tr>
                 </thead>
                 <tbody>
@@ -1009,11 +1017,36 @@ function UploadResultModal({ result, onClose, onCommit }: {
                         <span className="text-[10px] text-[#888] mr-1.5">{l.internalSku}</span>
                         {l.internalName}
                       </td>
+                      <td className="px-3 py-2 whitespace-nowrap">{l.sellingUnit || <span className="text-[#bbb]">—</span>}</td>
                       <td className="px-3 py-2 text-right tabular-nums">{fmtNum(l.poQty)}</td>
+                      {hasPackQty && (
+                        <td className="px-3 py-2 text-right tabular-nums">
+                          {l.convertError ? (
+                            <span className="text-red-600 text-[11px]" title={l.convertError}>⚠ แปลงไม่ได้</span>
+                          ) : (
+                            <>
+                              <span className="font-semibold">{fmtNum(l.packQty ?? 0)}</span>
+                              {l.sizeWarning && <span className="ml-1 text-amber-600" title={l.sizeWarning}>⚠</span>}
+                            </>
+                          )}
+                        </td>
+                      )}
                     </tr>
                   ))}
                 </tbody>
               </table>
+            </div>
+          )}
+
+          {convertFailed.length > 0 && (
+            <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[12px] text-red-700">
+              {convertFailed.length} รายการแปลงเป็นแพ็คไม่ได้ จะไม่ถูกสร้าง —
+              {" "}{convertFailed[0].convertError} (เช่น {convertFailed[0].internalSku})
+            </div>
+          )}
+          {sizeWarned.length > 0 && (
+            <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[12px] text-amber-800">
+              ⚠ {sizeWarned.length} รายการ จำนวนแพ็คต่อตะกร้าในไฟล์ไม่ตรงกับสินค้า — เช่น {sizeWarned[0].internalSku}: {sizeWarned[0].sizeWarning}
             </div>
           )}
 
@@ -1202,14 +1235,21 @@ export default function OrdersGrid() {
       const allCodes = Array.from(new Set(
         parsedPOs.flatMap(po => po.lines.map(l => l.customerItemCode)).filter(Boolean),
       ));
-      let lookupMap: Record<string, any> = {};
-      if (allCodes.length > 0) {
+      // BigC sends the same code on store (PO type 0) and DC (type 3) orders; the PO type is the channel
+      const channelOf = (po: any): "store" | "dc" | null =>
+        format !== "bigc" ? null : po._poType === "0" ? "store" : po._poType === "3" ? "dc" : null;
+      const lookupByChannel: Record<string, Record<string, any>> = {};
+      for (const ch of Array.from(new Set(parsedPOs.map(channelOf)))) {
+        const codes = Array.from(new Set(
+          parsedPOs.filter(po => channelOf(po) === ch).flatMap(po => po.lines.map(l => l.customerItemCode)).filter(Boolean),
+        ));
+        if (!codes.length) continue;
         const r = await fetch("/api/items/lookup-customer-codes", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ partnerId: partner.id, codes: allCodes }),
+          body: JSON.stringify({ partnerId: partner.id, codes, channel: ch }),
         });
-        if (r.ok) lookupMap = await r.json();
+        lookupByChannel[String(ch)] = r.ok ? await r.json() : {};
       }
 
       const reviewBase: Omit<UploadReviewData, "deliverySiteId" | "deliverySiteName"> = {
@@ -1220,7 +1260,25 @@ export default function OrdersGrid() {
           orderDate: po.orderDate,
           deliveryDate: po.deliveryDate,
           lines: po.lines.map(l => {
+            const lookupMap = lookupByChannel[String(channelOf(po))] ?? {};
             const match = lookupMap[l.customerItemCode] ?? null;
+            // BigC orders in cartons: keep that as the selling quantity, derive the pack quantity
+            let qty: Partial<UploadReviewData["pos"][number]["lines"][number]> = {};
+            if (format === "bigc" && match) {
+              const packPerBasket = match.pack_per_basket ? Number(match.pack_per_basket) : null;
+              const r = toPackQty(l.poQty, {
+                sellingUnit: match.selling_unit, packUnit: match.pack_unit,
+                basketUnit: match.basket_unit, packPerBasket,
+              });
+              qty = r.ok
+                ? {
+                    sellingQty: r.sellingQty, packQty: r.packQty, packPerBasket,
+                    sizeWarning: packingSizeMismatch(l.packingSize, packPerBasket)
+                      ? `ไฟล์: ${l.packingSize} แพ็ค/ตะกร้า · สินค้า: ${packPerBasket}`
+                      : (l.fileTotalQty && l.fileTotalQty !== r.packQty ? `ไฟล์รวม ${l.fileTotalQty} แพ็ค · คำนวณได้ ${r.packQty}` : null),
+                  }
+                : { sellingQty: r.sellingQty, packQty: null, packPerBasket, convertError: r.reason };
+            }
             return {
               customerItemCode: l.customerItemCode,
               itemNameFromFile: l.itemName,
@@ -1234,6 +1292,7 @@ export default function OrdersGrid() {
               eggsPerPack:  match?.eggs_per_pack ? Number(match.eggs_per_pack) : null,
               sellingUnit:  match?.selling_unit ?? null,
               mapped: match !== null,
+              ...qty,
             };
           }),
         })),
@@ -1317,11 +1376,15 @@ export default function OrdersGrid() {
     if (!uploadResult) return;
     for (const po of uploadResult.reviewBase.pos as UploadReviewData["pos"]) {
       const mappedLines = po.lines
-        .filter(l => l.mapped && l.itemId)
+        .filter(l => l.mapped && l.itemId && !l.convertError)
         .map(l => ({
           itemId: Number(l.itemId),
-          unitPrice: Number(l.poPrice) || 0,
-          quantity: Number(l.poQty),
+          unitPrice: Number(l.poPrice) || 0,   // price of one pack
+          // pack quantity is what production and trips read; the ordered quantity is kept beside it
+          quantity: Number(l.packQty ?? l.poQty),
+          ...(l.packQty != null && l.sellingQty != null
+            ? { sellingQty: Number(l.sellingQty), sellingUnit: l.sellingUnit ?? undefined }
+            : {}),
         }))
         .filter(l => l.quantity > 0);
       if (!mappedLines.length) continue;

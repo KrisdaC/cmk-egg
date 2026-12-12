@@ -114,3 +114,15 @@ The item form no longer has customer chips; the Customers & codes table replaces
 3. Only then: `git pull origin main && npm run build && pm2 restart egg`.
 
 The chip links themselves stay in `item_business_partners`; the form reads them and shows each as a row. Nothing is deleted.
+
+---
+
+## Order quantities release (migration 0043, X2 / B1)
+
+`deploy/uat_migrate.sql` now also adds `order_items.selling_qty` and `selling_unit` (nullable, nothing is rewritten). Existing orders are unchanged.
+BigC uploads now keep the ordered cartons in `selling_qty` and store the pack quantity (cartons x packs per basket) in `quantity`.
+Run the migration before pulling the code, as for 0042. Check afterwards:
+
+```
+psql -c "\d order_items" | grep selling
+```

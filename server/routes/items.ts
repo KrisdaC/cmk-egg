@@ -81,7 +81,8 @@ router.post("/lookup-customer-codes", async (req, res) => {
 
     const rows = (await db.execute(sql`
       SELECT c.customer_product_code AS code, c.channel,
-             i.id, i.sku, i.name, i.primary_size, i.secondary_size, i.eggs_per_pack, i.selling_unit
+             i.id, i.sku, i.name, i.primary_size, i.secondary_size, i.eggs_per_pack, i.selling_unit,
+             i.pack_unit, i.basket_unit, i.pack_per_basket
       FROM item_customer_codes c
       JOIN items i ON i.id = c.item_id
       WHERE c.partner_id = ${partnerId}
@@ -103,6 +104,7 @@ router.post("/lookup-customer-codes", async (req, res) => {
     if (missing.length > 0) {
       const alt = (await db.execute(sql`
         SELECT i.id, i.sku, i.name, i.primary_size, i.secondary_size, i.eggs_per_pack, i.selling_unit,
+               i.pack_unit, i.basket_unit, i.pack_per_basket,
                i.barcode_label, i.item_number
         FROM items i
         WHERE i.is_active = 'active'

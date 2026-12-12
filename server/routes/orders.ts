@@ -60,6 +60,8 @@ const createOrderSchema = z.object({
       itemId: z.number(),
       unitPrice: z.number(),
       quantity: z.number().min(1),
+      sellingQty: z.number().int().min(1).optional(),
+      sellingUnit: z.string().optional(),
     }),
   ),
 });
@@ -1447,6 +1449,8 @@ router.post("/", async (req, res) => {
         unitPrice: line.unitPrice.toString(),
         totalPrice: (line.unitPrice * line.quantity).toString(),
         quantity: line.quantity,
+        sellingQty: line.sellingQty ?? null,
+        sellingUnit: line.sellingUnit ?? null,
       }));
 
     if (existingOrder) {
@@ -1699,6 +1703,8 @@ router.put("/:id", async (req, res) => {
         unitPrice: line.unitPrice.toString(),
         totalPrice: (line.unitPrice * line.quantity).toString(),
         quantity: line.quantity,
+        sellingQty: line.sellingQty ?? null,
+        sellingUnit: line.sellingUnit ?? null,
       }));
 
       if (linesPayload.length > 0) {
