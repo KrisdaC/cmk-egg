@@ -54,6 +54,10 @@ export interface PlanOrder {
   logisticsStatus?: string | null;
   productionRound: number | null;
   deferredFromRound?: number | null;
+  // the day the planner produces it (null = not selected: the plan falls back to deliveryDate)
+  plannedProductionDate?: string | null;
+  // planned for an earlier day, never entered a round: still to produce
+  carriedOver?: boolean;
   tripId: number | null;
   stopOrder: number | null;
   deliverySiteId: number;
@@ -3301,7 +3305,7 @@ function PlanningGrid({
       await fetch("/api/orders/assign-round", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ orderIds: [orderId], round }),
+        body: JSON.stringify({ orderIds: [orderId], round, date }),
       });
       onRefresh();
     } finally {
@@ -3743,6 +3747,16 @@ function PlanningGrid({
                             <code className="text-[10px] font-mono text-[#555] bg-[#f3f4f6] px-1.5 py-0.5 rounded max-w-full truncate">
                               {o.poNumber || "—"}
                             </code>
+                            {o.deliveryDate && o.deliveryDate.slice(0, 10) !== date && (
+                              <span title="Planned delivery date" className="text-[10px] font-semibold text-[#0C447C] bg-[#E6F1FB] border border-[#B5D4F4] px-1.5 py-0.5 rounded">
+                                ส่ง {shortDate(o.deliveryDate)}
+                              </span>
+                            )}
+                            {o.carriedOver && (
+                              <span title="Planned for an earlier day and not produced yet" className="text-[10px] font-semibold text-[#854F0B] bg-[#FAEEDA] border border-[#F5D9A8] px-1.5 py-0.5 rounded">
+                                ยกมา
+                              </span>
+                            )}
                             {(() => {
                               const plan = focusPlans.find(p => p.orderIds.includes(o.id));
                               return plan ? (
@@ -16332,7 +16346,7 @@ export default function DailyPlan() {
                       await fetch("/api/orders/assign-round", {
                         method: "PATCH",
                         headers: { "Content-Type": "application/json" },
-                        body: JSON.stringify({ orderIds: unassignedOrders.map(o => o.id), round: activeRoundNum }),
+                        body: JSON.stringify({ orderIds: unassignedOrders.map(o => o.id), round: activeRoundNum, date }),
                       });
                       fetchData();
                     }}

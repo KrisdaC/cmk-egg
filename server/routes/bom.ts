@@ -34,7 +34,7 @@ router.get("/requirements", async (req, res) => {
         LEFT JOIN business_partners bp ON bp.id = o.partner_id
         LEFT JOIN order_items oi ON oi.order_id = o.id
         LEFT JOIN items i ON i.id = oi.item_id
-        WHERE o.delivery_date::date = ${date}::date
+        WHERE COALESCE(o.planned_production_date, o.delivery_date)::date = ${date}::date
           AND o.production_round = ${round}
           AND o.status IN ('confirmed', 'in_production', 'delivered')
           AND oi.item_id IS NOT NULL

@@ -1164,6 +1164,7 @@ export const orders = pgTable("orders", {
   adjustmentApprovedBy: text("adjustment_approved_by"),
   adjustmentApprovedAt: timestamp("adjustment_approved_at"),
   productionRound: integer("production_round"), // 1-4, null = not yet assigned to a round
+  plannedProductionDate: date("planned_production_date"), // day the planner produces it; null = not selected yet (plans fall back to delivery_date)
   // Set only when this order's round was pushed forward via the "Defer to
   // next round" action (not any other round reassignment) — a required
   // reason, recorded once, forward-only (no dedicated "undo defer" action).

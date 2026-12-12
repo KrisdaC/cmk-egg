@@ -4,6 +4,7 @@ import { ChevronLeft, ChevronRight, ChevronDown, Loader2, Plus, RefreshCw, X } f
 import { parseFile, detectSiteFromPO, FORMAT_ACCEPT, type POFormat, type DeliverySite } from "@/lib/po-parsers";
 import type { UploadReviewData } from "./POUploadReview";
 import { toPackQty, packingSizeMismatch } from "@shared/order-qty";
+import OutstandingPlan from "./OutstandingPlan";
 import { useToast } from "@/hooks/use-toast";
 
 import { todayBkk, addDaysISO } from "@shared/date";
@@ -1285,6 +1286,7 @@ export default function OrdersGrid() {
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState("");
   const [showHeld, setShowHeld] = useState(false);
+  const [tab, setTab] = useState<"orders" | "outstanding">("orders");
   const [partners, setPartners] = useState<{ id: number; nickname: string; code: string }[]>([]);
   // Upload result modal (shown after file is parsed — mirrors handover _showMakroUploadResult)
   const [uploadResult, setUploadResult] = useState<{
@@ -1743,6 +1745,35 @@ export default function OrdersGrid() {
           </button>
         </div>
 
+        {/* Tabs: all orders / outstanding (waiting for a production day) */}
+        <div className="flex items-end gap-0 border-b border-[#e3e5e8]">
+          {([
+            { key: "orders" as const, label: "คำสั่งซื้อ", n: filtered.length },
+            { key: "outstanding" as const, label: "รอวางแผน", n: null as number | null },
+          ]).map(t => (
+            <button
+              key={t.key}
+              onClick={() => setTab(t.key)}
+              className={`px-4 py-2 text-sm font-medium border-b-2 -mb-px ${tab === t.key ? "border-[#1a1a1a] text-[#1a1a1a]" : "border-transparent text-[#888] hover:text-[#333]"}`}
+            >
+              {t.label}
+              {t.n !== null && (
+                <span className="ml-1.5 inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-[#e5e7eb] text-[10px] font-bold text-[#555]">{t.n}</span>
+              )}
+            </button>
+          ))}
+        </div>
+
+        {tab === "outstanding" && (
+          <OutstandingPlan
+            onPlanned={fetchOrders}
+            onShowDrafts={() => { setStatusFilter("drafting"); setTab("orders"); }}
+          />
+        )}
+
+        {tab === "orders" && (
+        <>
+
         {/* KPI tiles */}
         <div className="grid grid-cols-4 gap-3">
           {/* Tickets by status */}
@@ -1909,16 +1940,6 @@ export default function OrdersGrid() {
               </div>
             </div>
           </div>
-        </div>
-
-        {/* Sub-tabs */}
-        <div className="flex items-end gap-0 border-b border-[#e3e5e8]">
-          <button className="px-4 py-2 text-sm font-medium border-b-2 border-[#1a1a1a] text-[#1a1a1a] -mb-px">
-            คำสั่งซื้อ
-            <span className="ml-1.5 inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-[#e5e7eb] text-[10px] font-bold text-[#555]">
-              {filtered.length}
-            </span>
-          </button>
         </div>
 
         {/* Action row */}
@@ -2170,10 +2191,12 @@ export default function OrdersGrid() {
             </div>
           </div>
         )}
+        </>
+        )}
       </div>
 
       {/* Bulk action bar */}
-      {selectedIds.size > 0 && (
+      {tab === "orders" && selectedIds.size > 0 && (
         <div className="fixed bottom-0 left-0 right-0 z-40 flex items-center gap-3 px-6 py-3 bg-[#FFFBEB] border-t border-[#FCD34D] shadow-lg">
           <span className="text-sm font-semibold text-[#854F0B]">{selectedIds.size} selected</span>
           <div className="w-px h-5 bg-[#FCD34D]" />

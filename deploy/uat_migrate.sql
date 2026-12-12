@@ -1,4 +1,4 @@
--- UAT migration: 0002 + 0018 → 0045 (consolidated, safe to re-run).
+-- UAT migration: 0002 + 0018 → 0046 (consolidated, safe to re-run).
 -- Generated from migrations/*.sql. Every statement is IF NOT EXISTS, except 0030
 -- (data backfill) which is guarded so it only runs once. One transaction: all or nothing.
 -- Run:  psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f deploy/uat_migrate.sql
@@ -451,5 +451,13 @@ CREATE TABLE IF NOT EXISTS order_held_lines (
 );
 CREATE INDEX IF NOT EXISTS ohl_order_idx ON order_held_lines (order_id);
 CREATE INDEX IF NOT EXISTS ohl_waiting_idx ON order_held_lines (status) WHERE status = 'waiting';
+
+-- ===== 0046_planned_production_date.sql =====
+-- Planned production date (UAT findings S1, S2).
+-- The planner chooses the day an order is produced; delivery_date stays the day it is delivered.
+-- NULL = nobody selected the order yet: every plan and forecast then falls back to delivery_date,
+-- so adding the column changes nothing until the planner starts selecting.
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS planned_production_date date;
+CREATE INDEX IF NOT EXISTS orders_planned_production_idx ON orders (planned_production_date);
 
 COMMIT;

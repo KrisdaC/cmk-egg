@@ -367,6 +367,74 @@ router.get("/po-exists", async (req, res) => {
 });
 
 /**
+ * GET /api/orders/outstanding
+ * What still needs a planning decision: confirmed orders the planner has not selected for a
+ * production day and that are not in a round yet. Also the number of orders still in draft.
+ */
+router.get("/outstanding", async (_req, res) => {
+  try {
+    const rows = await db.execute(sql`
+      SELECT o.id, o.order_number, o.po_number, o.delivery_date, o.delivery_time, o.status,
+             bp.id AS partner_id,
+             COALESCE(NULLIF(bp.nickname, 'ทั่วไป'), bp.business_name, bp.nickname) AS partner_name,
+             ds.display_name AS site_name, ds.province,
+             COALESCE(SUM(oi.quantity::bigint * COALESCE(i.eggs_per_pack, 1)), 0) AS total_eggs,
+             COUNT(oi.id)::int AS line_count,
+             (SELECT count(*)::int FROM order_held_lines h WHERE h.order_id = o.id AND h.status = 'waiting') AS held_count
+      FROM orders o
+      LEFT JOIN business_partners bp ON bp.id = o.partner_id
+      LEFT JOIN delivery_sites    ds ON ds.id = o.delivery_site_id
+      LEFT JOIN order_items       oi ON oi.order_id = o.id
+      LEFT JOIN items              i ON i.id = oi.item_id
+      WHERE o.status = 'confirmed'
+        AND o.planned_production_date IS NULL
+        AND o.production_round IS NULL
+        AND COALESCE(o.logistics_status, '') <> 'dispatched'
+      GROUP BY o.id, bp.id, bp.nickname, bp.business_name, ds.id, ds.display_name, ds.province
+      ORDER BY o.delivery_date NULLS LAST, bp.nickname, o.id
+      LIMIT 2000
+    `);
+    const drafts = (await db.execute(sql`SELECT count(*)::int AS n FROM orders WHERE status = 'pending'`)).rows[0] as any;
+    return res.json({ orders: rows.rows, draftCount: drafts?.n ?? 0 });
+  } catch (err) {
+    console.error(err);
+    return res.status(500).json({ message: "Failed to fetch outstanding orders" });
+  }
+});
+
+/**
+ * PATCH /api/orders/plan-production   { orderIds: number[], date: 'YYYY-MM-DD' | null }
+ * The planner selects orders for a production day (date) or puts them back to outstanding (null).
+ * Only confirmed / in-production orders can be planned; an order already in a round keeps its day
+ * (it can only be moved by putting it into a round on another day).
+ */
+router.patch("/plan-production", async (req, res) => {
+  try {
+    const { orderIds, date } = req.body as { orderIds: number[]; date: string | null };
+    if (!Array.isArray(orderIds) || orderIds.length === 0) {
+      return res.status(400).json({ message: "orderIds required" });
+    }
+    if (date !== null && !(typeof date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(date))) {
+      return res.status(400).json({ message: "date must be YYYY-MM-DD or null" });
+    }
+    const ids = orderIds.map(Number).filter(Boolean);
+    const idList = sql.join(ids.map((id) => sql`${id}`), sql`, `);
+    const r = date === null
+      ? await db.execute(sql`
+          UPDATE orders SET planned_production_date = NULL
+          WHERE id IN (${idList}) AND production_round IS NULL RETURNING id`)
+      : await db.execute(sql`
+          UPDATE orders SET planned_production_date = ${date}::date
+          WHERE id IN (${idList}) AND status IN ('confirmed', 'in_production')
+            AND (production_round IS NULL OR planned_production_date IS NULL) RETURNING id`);
+    return res.json({ updated: r.rows.length, skipped: ids.length - r.rows.length });
+  } catch (err) {
+    console.error(err);
+    return res.status(500).json({ message: "Failed to plan production" });
+  }
+});
+
+/**
  * GET /api/orders/held-lines?status=waiting
  * Lines of uploaded POs that are waiting for a customer code to be mapped to an item.
  */
@@ -577,6 +645,9 @@ router.get("/daily", async (req, res) => {
         o.order_number,
         o.po_number,
         o.delivery_date,
+        o.planned_production_date,
+        -- planned for an earlier day, never entered a round, not delivered/cancelled: still to produce
+        (o.planned_production_date IS NOT NULL AND o.planned_production_date < ${date}::date) AS carried_over,
         o.delivery_time,
         o.pickup_date,
         o.pickup_time,
@@ -624,8 +695,17 @@ router.get("/daily", async (req, res) => {
       LEFT JOIN delivery_sites    ds ON ds.id = o.delivery_site_id
       LEFT JOIN order_items       oi ON oi.order_id = o.id
       LEFT JOIN items              i  ON i.id = oi.item_id
-      WHERE o.delivery_date::date = ${date}::date
-        AND o.status != 'cancelled'
+      WHERE o.status != 'cancelled'
+        AND (
+          COALESCE(o.planned_production_date, o.delivery_date)::date = ${date}::date
+          OR (
+            o.planned_production_date IS NOT NULL
+            AND o.planned_production_date < ${date}::date
+            AND o.production_round IS NULL
+            AND o.status NOT IN ('delivered', 'cancelled')
+            AND COALESCE(o.logistics_status, '') <> 'dispatched'
+          )
+        )
       ORDER BY bp.id, o.trip_id NULLS LAST, o.stop_order NULLS LAST, o.id, oi.id
     `);
 
@@ -647,6 +727,8 @@ router.get("/daily", async (req, res) => {
           orderNumber: row.order_number,
           poNumber: row.po_number,
           deliveryDate: row.delivery_date,
+          plannedProductionDate: row.planned_production_date ?? null,
+          carriedOver: !!row.carried_over,
           deliveryTime: row.delivery_time || null,
           pickupDate: row.pickup_date || null,
           pickupTime: row.pickup_time || null,
@@ -787,8 +869,8 @@ router.get("/ad-demand", async (req, res) => {
       FROM orders o
       LEFT JOIN order_items oi ON oi.order_id = o.id
       LEFT JOIN items        i ON i.id = oi.item_id
-      WHERE o.delivery_date::date <= ${date}::date
-        AND o.delivery_date::date > (${date}::date - ${days}::int)
+      WHERE COALESCE(o.planned_production_date, o.delivery_date)::date <= ${date}::date
+        AND COALESCE(o.planned_production_date, o.delivery_date)::date > (${date}::date - ${days}::int)
         AND o.status IN ('confirmed', 'in_production', 'delivered', 'shipped')
     `);
 
@@ -831,7 +913,7 @@ async function computeAqReference(query: Record<string, any>) {
 
   const rows = await db.execute(sql`
   SELECT
-    to_char(o.delivery_date::date, 'YYYY-MM-DD') AS day,
+    to_char(COALESCE(o.planned_production_date, o.delivery_date)::date, 'YYYY-MM-DD') AS day,
     bp.id        AS partner_id,
     bp.nickname  AS partner_name,
     i.sku, i.name AS item_name, i.primary_size, i.secondary_size,
@@ -841,8 +923,8 @@ async function computeAqReference(query: Record<string, any>) {
   JOIN order_items oi ON oi.order_id = o.id
   JOIN items i ON i.id = oi.item_id
   LEFT JOIN business_partners bp ON bp.id = o.partner_id
-  WHERE o.delivery_date::date <  ${date}::date
-    AND o.delivery_date::date >= (${date}::date - ${days}::int)
+  WHERE COALESCE(o.planned_production_date, o.delivery_date)::date <  ${date}::date
+    AND COALESCE(o.planned_production_date, o.delivery_date)::date >= (${date}::date - ${days}::int)
     AND o.status IN ('confirmed', 'in_production', 'delivered', 'shipped')
   `);
 
@@ -1054,7 +1136,7 @@ async function computePqRoundData(date: string, round: number) {
     LEFT JOIN delivery_sites    ds ON ds.id = o.delivery_site_id
     LEFT JOIN order_items       oi ON oi.order_id = o.id
     LEFT JOIN items              i ON i.id = oi.item_id
-    WHERE o.delivery_date::date = ${date}::date
+    WHERE COALESCE(o.planned_production_date, o.delivery_date)::date = ${date}::date
       AND o.production_round = ${round}
       AND o.status IN ('confirmed', 'in_production', 'delivered')
   `);
@@ -1244,9 +1326,10 @@ const DEFER_REASONS = ["trip", "vehicle", "delivery_time", "product", "other"];
 
 router.patch("/assign-round", async (req, res) => {
   try {
-    const { orderIds, round, deferReason, deferReasonNote, deferredFromRound } = req.body as {
+    const { orderIds, round, deferReason, deferReasonNote, deferredFromRound, date } = req.body as {
       orderIds: number[];
       round: number | null;
+      date?: string | null;
       deferReason?: string | null;
       deferReasonNote?: string | null;
       deferredFromRound?: number | null;
@@ -1266,6 +1349,10 @@ router.patch("/assign-round", async (req, res) => {
       }
     }
     const updates: Record<string, any> = { productionRound: round };
+    // putting an order into a round while viewing a day makes that day its production date
+    if (round !== null && typeof date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      updates.plannedProductionDate = date;
+    }
     if (deferReason != null) {
       updates.deferReason = deferReason;
       updates.deferReasonNote = deferReasonNote?.trim() || null;
