@@ -8,7 +8,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Plus, Search, Edit, Trash2, Loader2, ArrowUpDown, ArrowUp, ArrowDown, RefreshCw, ChevronDown, ChevronRight } from "lucide-react";
+import { Plus, Search, Edit, Trash2, Loader2, ArrowUpDown, ArrowUp, ArrowDown, RefreshCw, ChevronDown, ChevronRight, Download } from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useFieldArray } from "react-hook-form";
@@ -45,6 +45,9 @@ import { cn } from "@/lib/utils";
 import { getItems, getItemById, upsertItem, deleteItem, saveItemCustomerCodes } from "@/lib/api/items";
 
 import { bomReadinessChecks, gradeFromSize, hasValue, sellingUnitOptions, withStoredOption } from "@shared/master-forms";
+import { filterItems, countBy, itemPartnerIds } from "@shared/item-filter";
+import * as XLSX from "xlsx";
+import { todayBkk } from "@shared/date";
 interface Item {
   id: number;
   sku: string | null;
@@ -60,6 +63,13 @@ interface Item {
     partnerId: number;
     partnerCode: string | null;
     partnerName: string | null;
+  }[];
+  customerCodes?: {
+    partnerId: number;
+    customerProductCode: string;
+    barcode: string | null;
+    channel: string | null;
+    isActive: boolean;
   }[];
   itemRole: string | null;
   sellingUnit: string | null;
@@ -278,6 +288,10 @@ export default function Items() {
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editingItem, setEditingItem] = useState<Item | null>(null);
   const [deleteItemId, setDeleteItemId] = useState<number | null>(null);
+  const [roleFilter, setRoleFilter] = useState<string | null>(null);
+  const [partnerFilter, setPartnerFilter] = useState<string>("all");   // 'all' | 'none' | partner id
+  const [statusFilter, setStatusFilter] = useState<"active" | "inactive" | null>(null);
+  const [visibleCount, setVisibleCount] = useState(50);
   const [sortField, setSortField] = useState<SortField | null>(null);
   const [sortDirection, setSortDirection] = useState<SortDirection>(null);
   const [advancedOpen, setAdvancedOpen] = useState(false);
@@ -323,16 +337,73 @@ export default function Items() {
     return <ArrowDown className="w-3 h-3 ml-1" />;
   };
 
+  const partnerNames = useMemo(
+    () => new Map<number, string>(businessPartners.map((bp) => [bp.id, `${bp.nickname} ${bp.code}`])),
+    [businessPartners],
+  );
+  const currentFilters = useMemo(() => ({
+    query: search,
+    role: roleFilter,
+    partnerId: partnerFilter === "all" ? null : partnerFilter === "none" ? ("none" as const) : Number(partnerFilter),
+    status: statusFilter,
+  }), [search, roleFilter, partnerFilter, statusFilter]);
+
+  // chip numbers: each filter is counted with the others applied, so they match what a click will show
+  const roleCounts = useMemo(
+    () => countBy(filterItems(itemsList ?? [], { ...currentFilters, role: null }, partnerNames), (i) => i.itemRole ?? "-"),
+    [itemsList, currentFilters, partnerNames],
+  );
+  const statusCounts = useMemo(
+    () => countBy(filterItems(itemsList ?? [], { ...currentFilters, status: null }, partnerNames), (i) => (i.isActive === "active" ? "active" : "inactive")),
+    [itemsList, currentFilters, partnerNames],
+  );
+  const customerOptions = useMemo(() => {
+    const base = filterItems(itemsList ?? [], { ...currentFilters, partnerId: null }, partnerNames);
+    const counts: Record<number, number> = {};
+    let none = 0;
+    for (const it of base) {
+      const ids = itemPartnerIds(it);
+      if (ids.length === 0) none++;
+      for (const id of ids) counts[id] = (counts[id] ?? 0) + 1;
+    }
+    const opts = businessPartners
+      .filter((bp) => counts[bp.id])
+      .map((bp) => ({ value: String(bp.id), label: `${bp.nickname} (${counts[bp.id]})` }))
+      .sort((a, b) => a.label.localeCompare(b.label));
+    return { opts, none };
+  }, [itemsList, currentFilters, partnerNames, businessPartners]);
+  const filtersActive = !!(search || roleFilter || partnerFilter !== "all" || statusFilter);
+  const clearFilters = () => { setSearch(""); setRoleFilter(null); setPartnerFilter("all"); setStatusFilter(null); };
+  useEffect(() => { setVisibleCount(50); }, [search, roleFilter, partnerFilter, statusFilter]);
+
+  // Excel export of the list as filtered on screen (all matching rows, not just the visible page)
+  const exportItems = () => {
+    const rows = filteredAndSortedItems.map((it) => ({
+      SKU: it.sku,
+      "ชื่อสินค้า": it.name,
+      Role: it.itemRole ?? "",
+      "ประเภท": it.itemType ?? "",
+      "ลูกค้า": (it.partners ?? []).map((p) => businessPartners.find((b) => b.id === p.partnerId)?.nickname ?? p.partnerCode ?? "").filter(Boolean).join(", "),
+      "รหัสลูกค้า": (it.customerCodes ?? []).filter((c) => c.isActive).map((c) => c.customerProductCode + (c.channel ? ` (${c.channel})` : "")).join(", "),
+      "หน่วยขาย": it.sellingUnit ?? "",
+      "หน่วยฐาน": it.baseUnit ?? "",
+      "หน่วยแพ็ค": it.packUnit ?? "",
+      "ฟอง/แพ็ค": it.eggsPerPack ?? "",
+      "แพ็ค/ตะกร้า": it.packPerBasket ?? "",
+      "ฟอง/ตะกร้า": it.eggsPerBasket ?? "",
+      "ขนาดหลัก": it.primarySize ?? "",
+      "ขนาดรอง": it.secondarySize ?? "",
+      "สถานะ": it.isActive === "active" ? "active" : "inactive",
+    }));
+    const ws = XLSX.utils.json_to_sheet(rows);
+    ws["!cols"] = [{ wch: 12 }, { wch: 46 }, { wch: 10 }, { wch: 16 }, { wch: 20 }, { wch: 30 }, { wch: 10 }, { wch: 8 }, { wch: 10 }, { wch: 9 }, { wch: 11 }, { wch: 10 }, { wch: 9 }, { wch: 9 }, { wch: 9 }];
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, "Items");
+    XLSX.writeFile(wb, `items_${todayBkk()}.xlsx`);
+  };
+
   const filteredAndSortedItems = useMemo(() => {
-    let items = (itemsList ?? []).filter((item) => {
-      if (!search) return true;
-      const q = search.toLowerCase();
-      return (
-        item.sku?.toLowerCase().includes(q) ||
-        item.name?.toLowerCase().includes(q) ||
-        item.itemNumber?.toLowerCase().includes(q)
-      );
-    });
+    let items = filterItems(itemsList ?? [], currentFilters, partnerNames);
 
     if (sortField && sortDirection) {
       items = [...items].sort((a, b) => {
@@ -358,7 +429,7 @@ export default function Items() {
     }
 
     return items;
-  }, [itemsList, search, sortField, sortDirection, businessPartners]);
+  }, [itemsList, currentFilters, partnerNames, sortField, sortDirection, businessPartners]);
 
   const form = useForm<ItemFormValues>({
     resolver: zodResolver(itemFormSchema),
@@ -666,15 +737,70 @@ export default function Items() {
       </div>
 
       <Card>
-        <CardHeader className="pb-3">
-          <div className="relative flex-1 min-w-[200px]">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-            <Input
-              placeholder="Search by SKU, name, or item number..."
-              className="pl-9"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-            />
+        <CardHeader className="pb-3 space-y-3">
+          <div className="flex items-center gap-2 flex-wrap">
+            <div className="relative flex-1 min-w-[260px]">
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
+              <Input
+                placeholder="ค้นหา SKU, ชื่อ, ลูกค้า (BigC, Makro), รหัสลูกค้า, role (FG)..."
+                className="pl-9"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+            </div>
+            <Button type="button" variant="outline" size="sm" onClick={exportItems} disabled={filteredAndSortedItems.length === 0} title="ดาวน์โหลดรายการที่แสดงอยู่เป็น Excel">
+              <Download className="w-3.5 h-3.5 mr-1.5" /> Excel
+            </Button>
+          </div>
+
+          <div className="flex items-center gap-x-6 gap-y-2 flex-wrap text-xs">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <span className="text-muted-foreground font-medium">Role</span>
+              {([["ทั้งหมด", null], ["FG", "FG"], ["WIP", "WIP"], ["DEFECT", "DEFECT"], ["PACKAGING", "PACKAGING"], ["RM", "RM"]] as [string, string | null][])
+                .filter(([, v]) => v === null || roleCounts[v])
+                .map(([label, v]) => (
+                  <button
+                    key={label}
+                    type="button"
+                    onClick={() => setRoleFilter(v)}
+                    className={cn("px-2.5 py-1 rounded-full border whitespace-nowrap", roleFilter === v ? "bg-primary text-primary-foreground border-primary" : "bg-white hover:bg-muted/50")}
+                  >
+                    {label}{v ? ` ${roleCounts[v]}` : ""}
+                  </button>
+                ))}
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <span className="text-muted-foreground font-medium">ลูกค้า</span>
+              <select
+                value={partnerFilter}
+                onChange={(e) => setPartnerFilter(e.target.value)}
+                className="h-8 rounded-md border bg-background px-2 text-xs"
+              >
+                <option value="all">ทุกลูกค้า</option>
+                <option value="none">ไม่มีลูกค้า ({customerOptions.none})</option>
+                {customerOptions.opts.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+              </select>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <span className="text-muted-foreground font-medium">สถานะ</span>
+              {([["ทั้งหมด", null], ["ใช้งาน", "active"], ["ไม่ใช้งาน", "inactive"]] as [string, "active" | "inactive" | null][]).map(([label, v]) => (
+                <button
+                  key={label}
+                  type="button"
+                  onClick={() => setStatusFilter(v)}
+                  className={cn("px-2.5 py-1 rounded-full border whitespace-nowrap", statusFilter === v ? "bg-primary text-primary-foreground border-primary" : "bg-white hover:bg-muted/50")}
+                >
+                  {label}{v ? ` ${statusCounts[v] ?? 0}` : ""}
+                </button>
+              ))}
+            </div>
+
+            <div className="ml-auto flex items-center gap-3 text-muted-foreground">
+              <span>แสดง <b className="text-foreground">{filteredAndSortedItems.length}</b> จาก {itemsList?.length ?? 0} รายการ</span>
+              {filtersActive && <button type="button" onClick={clearFilters} className="text-primary hover:underline">ล้างตัวกรอง</button>}
+            </div>
           </div>
         </CardHeader>
         <CardContent>
@@ -683,8 +809,8 @@ export default function Items() {
               <Loader2 className="w-6 h-6 animate-spin text-muted-foreground" />
             </div>
           ) : (
-            <div className="divide-y divide-border rounded-md border overflow-hidden">
-              <div className="grid items-center px-3 py-2.5 bg-muted/30" style={{gridTemplateColumns: "110px 1fr 140px 80px 120px 80px 100px 80px"}}>
+            <div className="divide-y divide-border rounded-md border overflow-x-auto">
+              <div className="grid items-center px-3 py-2.5 bg-muted/30 min-w-[1180px]" style={{gridTemplateColumns: "100px minmax(180px,1fr) 130px 150px 70px 110px 70px 120px 90px 90px 76px"}}>
                 <button type="button" onClick={() => handleSort('sku')} className="flex items-center gap-1 text-[11px] font-medium text-muted-foreground uppercase tracking-wide hover:text-foreground transition-colors">
                   SKU {getSortIcon('sku')}
                 </button>
@@ -694,6 +820,7 @@ export default function Items() {
                 <button type="button" onClick={() => handleSort('customer')} className="flex items-center gap-1 text-[11px] font-medium text-muted-foreground uppercase tracking-wide hover:text-foreground transition-colors">
                   ลูกค้า {getSortIcon('customer')}
                 </button>
+                <div className="text-[11px] font-medium text-muted-foreground uppercase tracking-wide">รหัสลูกค้า</div>
                 <button type="button" onClick={() => handleSort('role')} className="flex items-center gap-1 text-[11px] font-medium text-muted-foreground uppercase tracking-wide hover:text-foreground transition-colors">
                   Role {getSortIcon('role')}
                 </button>
@@ -701,6 +828,8 @@ export default function Items() {
                   ประเภท {getSortIcon('type')}
                 </button>
                 <div className="text-[11px] font-medium text-muted-foreground uppercase tracking-wide">ขนาด</div>
+                <div className="text-[11px] font-medium text-muted-foreground uppercase tracking-wide">แพ็ค</div>
+                <div className="text-[11px] font-medium text-muted-foreground uppercase tracking-wide">หน่วยขาย</div>
                 <button type="button" onClick={() => handleSort('status')} className="flex items-center gap-1 text-[11px] font-medium text-muted-foreground uppercase tracking-wide hover:text-foreground transition-colors">
                   สถานะ {getSortIcon('status')}
                 </button>
@@ -708,11 +837,11 @@ export default function Items() {
               </div>
               {filteredAndSortedItems.length === 0 ? (
                 <div className="text-center py-8 text-sm text-muted-foreground">No items found</div>
-              ) : filteredAndSortedItems.map((item, idx) => (
+              ) : filteredAndSortedItems.slice(0, visibleCount).map((item, idx) => (
                 <div
                   key={item.id}
-                  className={`grid items-center px-3 py-2.5 hover:bg-primary/5 transition-colors ${idx % 2 === 0 ? 'bg-white dark:bg-background' : 'bg-slate-50/60 dark:bg-slate-900/30'}`}
-                  style={{gridTemplateColumns: "110px 1fr 140px 80px 120px 80px 100px 80px"}}
+                  className={`grid items-center px-3 py-2.5 hover:bg-primary/5 transition-colors min-w-[1180px] ${idx % 2 === 0 ? 'bg-white dark:bg-background' : 'bg-slate-50/60 dark:bg-slate-900/30'}`}
+                  style={{gridTemplateColumns: "100px minmax(180px,1fr) 130px 150px 70px 110px 70px 120px 90px 90px 76px"}}
                 >
                   <div className="text-xs font-mono">{item.sku || "-"}</div>
                   <div className="text-xs font-medium truncate pr-2" title={item.name}>{item.name}</div>
@@ -735,9 +864,22 @@ export default function Items() {
                       </div>
                     ) : <span className="text-xs text-muted-foreground">-</span>}
                   </div>
+                  <div className="text-[11px] font-mono leading-tight space-y-0.5">
+                    {(item.customerCodes ?? []).filter((c) => c.isActive).length > 0
+                      ? (item.customerCodes ?? []).filter((c) => c.isActive).map((c, k) => (
+                          <div key={k} title={c.channel ? `ช่องทาง: ${c.channel === "dc" ? "DC" : "หน้าร้าน"}` : undefined}>
+                            {c.customerProductCode}{c.channel ? <span className="ml-1 text-[9px] text-muted-foreground">{c.channel === "dc" ? "DC" : "store"}</span> : null}
+                          </div>
+                        ))
+                      : <span className="text-muted-foreground">-</span>}
+                  </div>
                   <div className="text-xs">{item.itemRole || "-"}</div>
                   <div className="text-xs">{item.itemType || "-"}</div>
                   <div><EggSizePill item={item} /></div>
+                  <div className="text-xs">
+                    {item.eggsPerPack ? <>{item.eggsPerPack} ฟอง<div className="text-[10px] text-muted-foreground">{item.packUnit || ""}{item.packPerBasket ? ` · ${item.packPerBasket}/ตะกร้า` : ""}</div></> : <span className="text-muted-foreground">-</span>}
+                  </div>
+                  <div className="text-xs">{item.sellingUnit || <span className="text-muted-foreground">-</span>}</div>
                   <div>
                     <span className={`inline-flex items-center px-2 py-0.5 text-[10px] font-medium rounded-full border ${item.isActive === 'active' ? 'bg-[#EAF3DE] text-[#27500A] border-[#97C459]' : 'bg-[#F1EFE8] text-[#5F5E5A] border-[#D3D1C7]'}`}>
                       {item.isActive === 'active' ? 'ใช้งาน' : 'ไม่ใช้งาน'}
@@ -753,6 +895,13 @@ export default function Items() {
                   </div>
                 </div>
               ))}
+              {filteredAndSortedItems.length > visibleCount && (
+                <div className="flex items-center justify-center gap-3 py-3 bg-muted/20 text-xs text-muted-foreground min-w-[1180px]">
+                  <span>แสดง {visibleCount} จาก {filteredAndSortedItems.length}</span>
+                  <Button type="button" variant="outline" size="sm" onClick={() => setVisibleCount((n) => n + 50)}>แสดงเพิ่ม 50</Button>
+                  <Button type="button" variant="ghost" size="sm" onClick={() => setVisibleCount(filteredAndSortedItems.length)}>แสดงทั้งหมด</Button>
+                </div>
+              )}
             </div>
           )}
         </CardContent>

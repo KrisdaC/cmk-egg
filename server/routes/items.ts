@@ -21,7 +21,12 @@ router.get("/", async (_req, res) => {
       },
     });
 
-    res.json(rows);
+    // customer codes per item, for the list's search and its code column
+    const codes = await db.select().from(itemCustomerCodes).orderBy(itemCustomerCodes.partnerId, itemCustomerCodes.customerProductCode);
+    const byItem = new Map<number, typeof codes>();
+    for (const c of codes) byItem.set(c.itemId, [...(byItem.get(c.itemId) ?? []), c]);
+
+    res.json(rows.map((r) => ({ ...r, customerCodes: byItem.get(r.id) ?? [] })));
   } catch (err) {
     console.error(err);
     res.status(500).json({ message: "Internal server error" });
